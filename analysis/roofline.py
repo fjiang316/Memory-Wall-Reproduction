@@ -1,0 +1,203 @@
+"""E0 analysis: roofline, cache-level bandwidth sweep, and DRAM bandwidth scaling.
+
+Reads  results/e0_membw_dram.csv, results/e0_membw_sweep.csv, results/e0_flops.csv
+Writes results/figures/{roofline,cache_sweep,dram_scaling}.{png,pdf}
+       results/e0_summary.json  (peak numbers reused by E2-E5 predictions)
+
+    python analysis/roofline.py
+    python analysis/roofline.py --cache-kb 48 1280 18432   # L1d, L2, L3 for the cache plot
+"""
+import argparse
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+RES = ROOT / "results"
+FIG = RES / "figures"
+
+# Palette (fixed order; color follows the series, never its rank)
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+INK, INK2, GRID = "#1f1f1f", "#6b6b6b", "#e4e4e4"
+
+# Decode arithmetic intensity ~ 2 FLOPs per weight / bytes per weight.
+# GGUF Q8_0 stores 32 weights in 34 bytes; Q4_0 stores 32 weights in 18 bytes.
+DECODE_FORMATS = {
+    "FP32": 4.0,
+    "FP16": 2.0,
+    "Q8_0": 34 / 32,
+    "Q4_0": 18 / 32,
+}
+
+# Single-column figure for a two-column paper (~3.4 in wide), 8-9 pt text.
+plt.rcParams.update({
+    "figure.figsize": (3.4, 2.5),
+    "font.size": 8,
+    "axes.titlesize": 9,
+    "axes.labelsize": 8,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "legend.fontsize": 7,
+    "axes.edgecolor": INK2,
+    "axes.labelcolor": INK,
+    "xtick.color": INK2,
+    "ytick.color": INK2,
+    "axes.grid": True,
+    "grid.color": GRID,
+    "grid.linewidth": 0.6,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "lines.linewidth": 1.6,
+    "savefig.dpi": 300,
+    "savefig.bbox": "tight",
+    "pdf.fonttype": 42,  # embed TrueType fonts (conference PDF checks)
+})
+
+
+def save(fig, name):
+    FIG.mkdir(parents=True, exist_ok=True)
+    for ext in ("png", "pdf"):
+        fig.savefig(FIG / f"{name}.{ext}")
+    plt.close(fig)
+    print(f"wrote results/figures/{name}.png/.pdf")
+
+
+def load():
+    dram = pd.read_csv(RES / "e0_membw_dram.csv")
+    sweep = pd.read_csv(RES / "e0_membw_sweep.csv")
+    flops = pd.read_csv(RES / "e0_flops.csv")
+    return dram, sweep, flops
+
+
+def summarize(dram, sweep, flops):
+    max_t = int(dram.threads.max())
+    read_peak = dram[dram.kernel == "read"].best_GBps.max()
+    triad_peak = dram[dram.kernel == "triad"].best_GBps.max()
+    fp32 = flops[flops.dtype == "float32"]
+    fp64 = flops[flops.dtype == "float64"]
+    s = {
+        "max_threads": max_t,
+        "dram_read_GBps": round(float(read_peak), 2),
+        "dram_triad_GBps": round(float(triad_peak), 2),
+        "peak_fp32_GFLOPs": round(float(fp32.best_GFLOPs.max()), 1),
+        "peak_fp64_GFLOPs": round(float(fp64.best_GFLOPs.max()), 1),
+        "peak_fp32_1thread_GFLOPs": round(float(fp32[fp32.threads == 1].best_GFLOPs.max()), 1),
+    }
+    # Highest all-thread bandwidth in the sweep = on-chip cache roof (L1/L2 aggregate).
+    sw = sweep[(sweep.kernel == "read") & (sweep.threads == sweep.threads.max())]
+    s["cache_read_peak_GBps"] = round(float(sw.best_GBps.max()), 1)
+    s["ridge_point_FLOP_per_byte"] = round(s["peak_fp32_GFLOPs"] / s["dram_read_GBps"], 2)
+    s["decode_predictions"] = {
+        fmt: {
+            "arith_intensity": round(2 / bpw, 3),
+            "attainable_GFLOPs": round(min(s["peak_fp32_GFLOPs"], 2 / bpw * s["dram_read_GBps"]), 1),
+            "bound": "memory" if 2 / bpw < s["ridge_point_FLOP_per_byte"] else "compute",
+        }
+        for fmt, bpw in DECODE_FORMATS.items()
+    }
+    return s
+
+
+def plot_roofline(s):
+    bw, peak = s["dram_read_GBps"], s["peak_fp32_GFLOPs"]
+    ridge = peak / bw
+    xs = [2 ** e for e in range(-4, 9)]  # 1/16 .. 256 FLOP/byte
+    fig, ax = plt.subplots()
+    ax.set_xscale("log", base=2)
+    ax.set_yscale("log", base=10)
+    roof = [min(peak, x * bw) for x in xs]
+    ax.plot(xs, roof, color=INK, lw=1.8, zorder=3)
+    if s.get("cache_read_peak_GBps", 0) > bw:
+        cb = s["cache_read_peak_GBps"]
+        ax.plot(xs, [min(peak, x * cb) for x in xs], color=INK2, lw=1.0, ls="--", zorder=2)
+        knee = peak / cb  # where the cache roof meets the compute roof
+        ax.annotate(f"cache {cb:.0f} GB/s", (knee, peak), textcoords="offset points",
+                    xytext=(0, 5), ha="center", va="bottom", fontsize=7, color=INK2)
+    xd = 2 ** -2
+    ax.annotate(f"DRAM {bw:.0f} GB/s", (xd, xd * bw), textcoords="offset points",
+                xytext=(6, -6), fontsize=7, color=INK, va="top")
+    ax.text(xs[-1], peak * 1.15, f"FP32 peak {peak:.0f} GFLOP/s", color=INK, fontsize=7, ha="right")
+    ax.axvline(ridge, color=GRID, lw=1, zorder=1)
+    ax.text(ridge * 1.08, 0.04, f"ridge {ridge:.1f}", color=INK2, fontsize=7,
+            transform=ax.get_xaxis_transform())
+
+    # Predicted decode points (hollow = prediction; replaced by measurements in E2/E3)
+    for fmt, bpw in DECODE_FORMATS.items():
+        ai = 2 / bpw
+        y = min(peak, ai * bw)
+        ax.plot(ai, y, "o", ms=6, mfc="white", mec=BLUE, mew=1.6, zorder=4)
+        ax.annotate(fmt, (ai, y), textcoords="offset points", xytext=(4, -10), fontsize=7, color=INK)
+
+    ax.set_ylim(top=peak * 2.5)  # headroom for roof labels
+    ax.set_xlabel("Arithmetic intensity (FLOP/byte)")
+    ax.set_ylabel("Attainable GFLOP/s")
+    ax.set_title("Roofline (hollow = predicted decode)", loc="left", color=INK)
+    save(fig, "roofline")
+
+
+def plot_cache_sweep(sweep, cache_kb):
+    fig, ax = plt.subplots()
+    ax.set_xscale("log", base=2)
+    r = sweep[sweep.kernel == "read"]
+    tmax = int(r.threads.max())
+    series = [(1, BLUE, "1 thread")]
+    if tmax > 1:
+        series.append((tmax, ORANGE, f"{tmax} threads"))
+    for t, color, label in series:
+        d = r[r.threads == t].sort_values("working_set_bytes")
+        x = d.working_set_bytes / 1024
+        ax.plot(x, d.best_GBps, color=color, label=label)
+    names = ["L1d", "L2", "L3"]
+    for name, kb in zip(names, cache_kb or []):
+        ax.axvline(kb, color=INK2, lw=0.8, ls=":")
+        ax.text(kb * 1.1, 0.03, name, fontsize=7, color=INK2, transform=ax.get_xaxis_transform(),
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
+    ax.set_xlabel("Working set (KB, log scale)")
+    ax.set_ylabel("Read bandwidth (GB/s)")
+    ax.set_title("Bandwidth by cache level", loc="left", color=INK)
+    ax.set_ylim(bottom=0)
+    ax.legend(frameon=False, loc="upper right")
+    save(fig, "cache_sweep")
+
+
+def plot_dram_scaling(dram):
+    fig, ax = plt.subplots()
+    for kernel, color in (("read", BLUE), ("triad", ORANGE)):
+        d = dram[dram.kernel == kernel].sort_values("threads")
+        ax.plot(d.threads, d.best_GBps, "-o", ms=4, color=color, label=kernel,
+                mec="white", mew=1)
+        ax.annotate(kernel, (d.threads.iloc[-1], d.best_GBps.iloc[-1]), textcoords="offset points",
+                    xytext=(4, 0), fontsize=7, color=INK, va="center")
+    ax.set_xscale("log", base=2)
+    ticks = sorted(dram.threads.unique())
+    ax.set_xticks(ticks, [str(t) for t in ticks])
+    ax.set_xlabel("Threads")
+    ax.set_ylabel("DRAM bandwidth (GB/s)")
+    ax.set_title("DRAM bandwidth vs. threads", loc="left", color=INK)
+    ax.set_ylim(bottom=0)
+    ax.legend(frameon=False, loc="lower right")
+    save(fig, "dram_scaling")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    # i7-1260P defaults: P-core L1d 48 KB, P-core L2 1.25 MB, shared L3 18 MB
+    p.add_argument("--cache-kb", type=float, nargs="*", default=[48, 1280, 18432])
+    args = p.parse_args()
+
+    dram, sweep, flops = load()
+    s = summarize(dram, sweep, flops)
+    (RES / "e0_summary.json").write_text(json.dumps(s, indent=2))
+    print(json.dumps(s, indent=2))
+    plot_roofline(s)
+    plot_cache_sweep(sweep, args.cache_kb)
+    plot_dram_scaling(dram)
+
+
+if __name__ == "__main__":
+    main()
