@@ -15,6 +15,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker  # noqa: E402
 import pandas as pd  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +107,7 @@ def summarize(dram, sweep, flops):
 def plot_roofline(s):
     bw, peak = s["dram_read_GBps"], s["peak_fp32_GFLOPs"]
     ridge = peak / bw
-    xs = [2 ** e for e in range(-4, 9)]  # 1/16 .. 256 FLOP/byte
+    xs = [2 ** (e / 8) for e in range(-32, 65)]  # 1/16 .. 256 FLOP/byte, dense so knees are exact
     fig, ax = plt.subplots()
     ax.set_xscale("log", base=2)
     ax.set_yscale("log", base=10)
@@ -140,28 +141,32 @@ def plot_roofline(s):
     save(fig, "roofline")
 
 
-def plot_cache_sweep(sweep, cache_kb):
-    fig, ax = plt.subplots()
-    ax.set_xscale("log", base=2)
+def plot_cache_sweep(sweep, cache_kb, cache_total_kb):
+    """Two panels: 1 thread (per-core cache sizes) and all threads (aggregate sizes).
+
+    The x-axis is the TOTAL working set across threads, so with N threads each core
+    only holds 1/N of it -- the cache boundaries move right to the chip-wide totals.
+    """
     r = sweep[sweep.kernel == "read"]
     tmax = int(r.threads.max())
-    series = [(1, BLUE, "1 thread")]
+    panels = [(1, BLUE, "1 thread", cache_kb)]
     if tmax > 1:
-        series.append((tmax, ORANGE, f"{tmax} threads"))
-    for t, color, label in series:
+        panels.append((tmax, ORANGE, f"{tmax} threads", cache_total_kb))
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.4, 2.3), sharey=True, squeeze=False)
+    for ax, (t, color, label, marks) in zip(axes[0], panels):
         d = r[r.threads == t].sort_values("working_set_bytes")
-        x = d.working_set_bytes / 1024
-        ax.plot(x, d.best_GBps, color=color, label=label)
-    names = ["L1d", "L2", "L3"]
-    for name, kb in zip(names, cache_kb or []):
-        ax.axvline(kb, color=INK2, lw=0.8, ls=":")
-        ax.text(kb * 1.1, 0.03, name, fontsize=7, color=INK2, transform=ax.get_xaxis_transform(),
-                bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
-    ax.set_xlabel("Working set (KB, log scale)")
-    ax.set_ylabel("Read bandwidth (GB/s)")
-    ax.set_title("Bandwidth by cache level", loc="left", color=INK)
-    ax.set_ylim(bottom=0)
-    ax.legend(frameon=False, loc="upper right")
+        ax.set_xscale("log", base=2)
+        ax.plot(d.working_set_bytes / 1024, d.best_GBps, color=color)
+        for name, kb, ytxt in zip(["L1d", "L2", "L3"], marks or [], [0.97, 0.97, 0.86]):
+            ax.axvline(kb, color=INK2, lw=0.8, ls=":")
+            ax.text(kb * 1.1, ytxt, name, fontsize=6.5, color=INK2, va="top",
+                    transform=ax.get_xaxis_transform())
+        ax.set_title(label, loc="left", color=INK, fontsize=8)
+        ax.set_xlabel("Total working set (KB)")
+        ax.xaxis.set_major_locator(matplotlib.ticker.LogLocator(base=2, numticks=5))
+    axes[0][0].set_ylabel("Read bandwidth (GB/s)")
+    axes[0][0].set_ylim(bottom=0)
+    fig.tight_layout(w_pad=0.8)
     save(fig, "cache_sweep")
 
 
@@ -187,7 +192,11 @@ def plot_dram_scaling(dram):
 def main():
     p = argparse.ArgumentParser()
     # i7-1260P defaults: P-core L1d 48 KB, P-core L2 1.25 MB, shared L3 18 MB
-    p.add_argument("--cache-kb", type=float, nargs="*", default=[48, 1280, 18432])
+    p.add_argument("--cache-kb", type=float, nargs="*", default=[48, 1280, 18432],
+                   help="per-core L1d, L2, shared L3 (KB) for the 1-thread panel")
+    # i7-1260P chip totals: L1d 4x48 + 8x32 = 448 KB; L2 4x1.25 MB + 2x2 MB = 9 MB; L3 18 MB
+    p.add_argument("--cache-total-kb", type=float, nargs="*", default=[448, 9216, 18432],
+                   help="chip-wide L1d, L2, L3 (KB) for the all-threads panel")
     args = p.parse_args()
 
     dram, sweep, flops = load()
@@ -195,7 +204,7 @@ def main():
     (RES / "e0_summary.json").write_text(json.dumps(s, indent=2))
     print(json.dumps(s, indent=2))
     plot_roofline(s)
-    plot_cache_sweep(sweep, args.cache_kb)
+    plot_cache_sweep(sweep, args.cache_kb, args.cache_total_kb)
     plot_dram_scaling(dram)
 
 
