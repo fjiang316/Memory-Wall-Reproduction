@@ -46,7 +46,7 @@
   {\includegraphics[width=#2]{#1.pdf}}%
   {\framebox[#2]{\rule{0pt}{1.2in}\textcolor{red}{figure \texttt{\detokenize{#1}} not yet generated}}}}
 
-\title{The Memory Wall on a 2022 Laptop CPU:\\Reproducing and Re-testing ``AI and Memory Wall''}
+\title{The Memory Wall on a Laptop CPU:\\Reproducing and Re-testing ``AI and Memory Wall''}
 \numberofauthors{2}
 \author{
 \alignauthor Feiyang (Fiona) Jiang\\ \affaddr{UC San Diego}
@@ -151,13 +151,23 @@ first-order model we test in H1:
 \end{equation}
 
 \subsection{The test machine's architecture}
-The Intel Core i7-1260P (Alder Lake-P, 2022)~\cite{rotem2022alderlake,intel2022alderlake}
-has 4 \emph{performance} cores (Golden Cove, 2-way SMT, 48~KB L1d and 1.25~MB L2 each)
-and 8 \emph{efficiency} cores (Gracemont, no SMT, 32~KB L1d each, with one 2~MB L2 per
-cluster of four), sharing an 18~MB L3 on a ring, for 16 hardware threads. Both core
-types support AVX2 with FMA and AVX-VNNI (8-bit integer dot products) but not AVX-512.
-Main memory is LPDDR5 on a 128-bit bus. \TODO{Fiona: confirm memory speed (MT/s) from
-Task Manager; LPDDR5-4800 would give a theoretical 76.8~GB/s, LPDDR5-5200 83.2~GB/s.}
+Our test machine is a 13-inch MacBook Pro with the Apple M1 system-on-chip (2020). The
+M1 has 4 \emph{performance} cores (Firestorm, up to 3.2~GHz, 128~KB L1d each, sharing
+a 12~MB L2) and 4 \emph{efficiency} cores (Icestorm, up to 2.06~GHz, 64~KB L1d each,
+sharing a 4~MB L2), with an 8~MB system-level cache (SLC) in front of memory. There is
+no SMT, so 8 hardware threads. The cores implement ARMv8.5-A with 128-bit NEON SIMD;
+a P-core has four FP/SIMD pipelines and an E-core two. NEON supports native FP16
+arithmetic and 8-bit integer dot products (\texttt{SDOT}), but not the newer 8-bit
+matrix-multiply extension (I8MM). Separately, each core cluster has an undocumented
+\emph{AMX} matrix coprocessor that Apple's Accelerate library uses for BLAS; ordinary
+code, including llama.cpp's CPU kernels, does not use it. Main memory is 8~GB of
+LPDDR4X-4266 on a 128-bit bus in the same package, a theoretical
+$4266\times16 = 68.3$~GB/s shared by the CPU and GPU (\emph{unified memory}).
+
+As a second data point we also report E0 for the Intel Core i7-1260P laptop (2022)
+of one team member: 4 performance + 8 efficiency x86 cores, AVX2/AVX-VNNI, LPDDR5
+memory, where we measured \N{IsevenBW}~GB/s, \N{IsevenPeak}~GFLOP/s and a ridge point of
+\N{IsevenRidge}~FLOP/byte~\cite{rotem2022alderlake}.
 
 %==============================================================================
 \section{Design Ideas}
@@ -225,9 +235,13 @@ decode, and \emph{triad} (\texttt{a[i] = b[i] + s*c[i]}, 24 bytes). It has a
 first-touch initialized with the same static schedule as the kernels; we report the
 best of 7 trials and compile with \texttt{gcc -O3 -march=native}.
 
-\textbf{Peak FLOP/s (\texttt{peak\_flops.py}).} Large FP32 and FP64 matrix multiplies
-($n=2048, 4096$) through NumPy's OpenBLAS at 1--16 threads; the best result is the
-practical compute roof.
+\textbf{Peak FLOP/s (\texttt{peak\_simd.c}, \texttt{peak\_flops.py}).} The compute roof
+for our kernels is what the cores' own SIMD units can do, so \texttt{peak\_simd.c} runs
+24 independent chains of FP32 fused multiply-adds per thread on registers only
+(NEON on ARM, AVX2 on x86), enough to keep every FMA pipeline busy despite its latency.
+\texttt{peak\_flops.py} times large SGEMM/DGEMM through NumPy's BLAS. On the M1 that BLAS
+is Accelerate, which runs on the AMX coprocessor, so it measures a second, higher roof
+that llama.cpp cannot reach.
 
 \textbf{E1 (\texttt{counts.py}, \texttt{e1\_fig3.py}).} \texttt{counts.py} implements the
 analytic FLOP/byte model above. We validate it against PyTorch's
@@ -250,20 +264,24 @@ tokens, ``tg128'') and prefill (512 prompt tokens, ``pp512'') throughput, 5
 repetitions each. For H3, \texttt{llama-batched-bench} decodes 1--64 sequences in
 parallel, and a prefill sweep varies the micro-batch from 1 to 512 tokens.
 
-\textbf{E5 (core pinning on Windows).} WSL2 is a virtual machine, so its virtual CPUs are
-not tied to physical cores. E5 therefore runs the official Windows build of the same
-llama.cpp release natively. A PowerShell script asks Windows which logical processors
-belong to which core type (\texttt{GetSystemCpuSetInformation}, efficiency class) and
-runs \texttt{llama-bench} with every thread pinned (\texttt{--cpu-mask},
-\texttt{--cpu-strict}) on six core sets.
+\textbf{E5 (core placement).} macOS has no API to pin a thread to a core; it places
+threads by quality-of-service (QoS) class. Threads at the default QoS are scheduled on
+the P-cores while those are free, and \texttt{taskpolicy -c background} clamps a
+process to the E-cores. We run the bandwidth benchmark and \texttt{llama-bench} with 1, 2
+and 4 threads on each cluster and with 8 threads on both. (For x86 machines, a
+PowerShell script in the repository pins threads by core type on Windows instead.)
 
 %==============================================================================
 \section{Experimental Setup}
 
-Table~\ref{tab:setup} lists the machine and software. All experiments run on the same
-laptop, plugged in, with Windows power mode ``Best performance'' and other
-applications closed. E0--E4 run under WSL2 (Ubuntu~22.04), which by default exposes
-all 16 logical CPUs and 8~GB of the 16~GB RAM; E5 runs natively on Windows~11.
+Table~\ref{tab:setup} lists the machine and software. All experiments (E0--E5) run on
+the same laptop, plugged in, with all other applications closed and the machine kept
+awake, so every result can be read against the same roofline. Because the machine has
+only 8~GB of memory shared with the OS, we use models up to 1.9~GB: Qwen2.5 0.5B in all
+formats, 1.5B in F16/Q8\_0/Q4\_0/Q4\_K\_M, and 3B in Q4\_0. This does not limit the
+study: the smallest file (0.4~GB) is already 30$\times$ larger than the 12~MB L2, so
+every decode step streams its weights from DRAM, and what our hypotheses depend on is
+bytes per token, not parameter count.
 
 \begin{table}[t]
 \caption{Test machine and software.}
@@ -272,16 +290,16 @@ all 16 logical CPUs and 8~GB of the 16~GB RAM; E5 runs natively on Windows~11.
 \small
 \begin{tabular}{@{}ll@{}}
 \toprule
-CPU & Intel Core i7-1260P (Alder Lake-P) \\
-Cores / threads & 4 P (Golden Cove, SMT2) + 8 E (Gracemont) / 16 \\
-Caches & L1d 48~KB (P) / 32~KB (E); L2 1.25~MB per P-core,\\
- & 2~MB per 4 E-cores; L3 18~MB shared \\
-SIMD & AVX2, FMA, F16C, AVX-VNNI; no AVX-512 \\
-Memory & 16~GB LPDDR5, 128-bit \TODO{speed} \\
-OS & Windows 11 + WSL2, Linux 6.6 \\
-Compiler & gcc 11.4 (\texttt{-O3 -march=native}) \\
-Python stack & Python 3.10, NumPy 2.2 (OpenBLAS), \TODO{torch ver.} \\
-LLM engine & llama.cpp b13024 (Dec.\ 2026) \\
+Machine & MacBook Pro 13'' (2020), Apple M1 \\
+Cores & 4 P (Firestorm, 3.2~GHz) + 4 E (Icestorm, 2.06~GHz) \\
+Caches & L1d 128~KB (P) / 64~KB (E); L2 12~MB shared by P,\\
+ & 4~MB shared by E; 8~MB system-level cache \\
+SIMD & NEON 128-bit, FP16, SDOT; AMX via Accelerate \\
+Memory & 8~GB LPDDR4X-4266, 128-bit, 68.3~GB/s peak \\
+OS & macOS 14.4 \\
+Compiler & Apple clang 15 (\texttt{-O3 -mcpu=native}), libomp \\
+Python stack & Python 3.10, NumPy (Accelerate), PyTorch 2.14 \\
+LLM engine & llama.cpp b13024 (Dec.\ 2026), CPU only \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -522,8 +540,8 @@ memory on package and widen the memory bus.}
 
 \textbf{Threats to validity.} (1) The paper's framework, sequence lengths and
 quantization method are unstated, so our E1 setup is one reasonable reading of it.
-(2) WSL2 adds a virtualization layer; E0 and E2--E4 all run under it, so comparisons
-among them are consistent, and E5 runs natively. (3) Laptop power and thermal limits
+(2) macOS cannot pin threads, so E5 relies on QoS placement; the default-QoS runs may
+occasionally use an E-core. (3) Laptop power and thermal limits
 change clocks during long runs; we repeat every measurement and report medians or
 means with standard deviations in the raw data. (4) Python framework overhead affects
 small GPT-2 decode steps in E1; E2--E5 use a C++ engine to minimize it.
@@ -542,9 +560,9 @@ both of which software can change.
 
 \section*{Team Contributions}
 \textbf{Feiyang (Fiona) Jiang:} project setup and repository, E0 benchmarks
-(\texttt{membw.c}, \texttt{peak\_flops.py}, roofline analysis), E1 scripts, running all
-experiments on the i7-1260P. \textbf{Wenxuan Guo:} \TODO{edit}: llama.cpp experiment
-scripts and analysis (E2--E5), report writing. Both: experiment design, interpretation,
+(\texttt{membw.c}, \texttt{peak\_flops.py}, roofline analysis) and the i7-1260P
+measurements, E1 scripts. \textbf{Wenxuan Guo:} \TODO{edit}: running E0--E5 on the M1,
+llama.cpp experiments and analysis (E2--E5), report writing. Both: experiment design, interpretation,
 and editing.
 
 %==============================================================================

@@ -2,7 +2,8 @@
 # E0: machine characterization for the roofline.
 #   1. DRAM bandwidth vs thread count      -> results/e0_membw_dram.csv
 #   2. working-set sweep (cache levels)    -> results/e0_membw_sweep.csv
-#   3. peak GFLOP/s (matrix multiply)      -> results/e0_flops.csv
+#   3. peak GFLOP/s: BLAS matrix multiply + core SIMD FMA peak -> results/e0_flops.csv
+# Works on Linux (gcc) and macOS (Apple clang + Homebrew libomp: brew install libomp).
 #
 # Usage: bash scripts/run_e0.sh [--quick]
 #   --quick  small sizes for a smoke test (not for the report)
@@ -13,7 +14,7 @@ mkdir -p build results
 QUICK=0
 [[ "${1:-}" == "--quick" ]] && QUICK=1
 
-NPROC=$(nproc)
+NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 THREADS=(1 2 4 8 "$NPROC")
 # de-duplicate and drop counts above nproc
 THREADS=($(printf "%s\n" "${THREADS[@]}" | awk -v m="$NPROC" '$1<=m' | sort -n | uniq))
@@ -24,8 +25,17 @@ else
   DRAM_MB=512; SWEEP_MAX_KB=1048576; TRIALS=7; FLOP_SIZES="2048 4096"
 fi
 
-echo "== building membw"
-gcc -O3 -march=native -fopenmp -o build/membw bench/membw.c
+if [[ "$(uname)" == "Darwin" ]]; then
+  OMP=/opt/homebrew/opt/libomp
+  CC=(clang -O3 -mcpu=native -Xpreprocessor -fopenmp -I$OMP/include -L$OMP/lib -lomp)
+  # 8 GB machine: cap the sweep at 512 MB (still >30x the largest cache)
+  (( QUICK )) || SWEEP_MAX_KB=524288
+else
+  CC=(gcc -O3 -march=native -fopenmp)
+fi
+echo "== building membw, peak_simd"
+"${CC[@]}" -o build/membw bench/membw.c
+"${CC[@]}" -o build/peak_simd bench/peak_simd.c
 
 export OMP_PROC_BIND=close OMP_PLACES=threads
 
@@ -50,7 +60,10 @@ echo "   $(($(wc -l < "$out") - 1)) rows"
 echo "== peak GFLOP/s, threads: ${THREADS[*]}"
 rm -f results/e0_flops.csv
 for t in "${THREADS[@]}"; do
-  python3 bench/peak_flops.py --threads "$t" --sizes $FLOP_SIZES --trials 5 --out results/e0_flops.csv
+  python3 bench/peak_flops.py --threads "$t" --sizes $FLOP_SIZES --trials 5 --out results/e0_flops.csv \
+      --label blas
+  OMP_NUM_THREADS=$t ./build/peak_simd 2 >> results/e0_flops.csv
+  tail -n 1 results/e0_flops.csv
 done
 
 echo "== done. Next: python3 analysis/roofline.py"

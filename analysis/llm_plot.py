@@ -269,13 +269,22 @@ def e5():
         "decode": dec[["n_logical", "avg_ts", "eff_GBps"]].round(2).reset_index().to_dict("records"),
         "prefill": pre[["n_logical", "avg_ts", "GFLOPs"]].round(2).reset_index().to_dict("records"),
     }
+    mb = RES / "e5_membw.csv"
+    if mb.exists():  # macOS run: membw per core set, drawn next to decode bandwidth
+        m = pd.read_csv(mb).set_index("config").reindex(order)
+        dec["membw"] = m.best_GBps
     fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.5), sharey=True)
     y = range(len(order))
+    if "membw" in dec:
+        axes[0].barh([i + 0.2 for i in y], dec.membw, 0.4, color=INK2, label="membw read (E5a)")
+        axes[0].barh([i - 0.2 for i in y], dec.eff_GBps, 0.4, color=ORANGE, label="decode (E5b)")
+        axes[0].legend(frameon=False, fontsize=6, loc="lower right")
+    else:
+        axes[0].barh(list(y), dec.eff_GBps, color=ORANGE)
     labels = [f"{c} [{int(n)}]" for c, n in zip(order, dec.n_logical)]
-    axes[0].barh(list(y), dec.eff_GBps, color=ORANGE)
     axes[0].axvline(BW, color=INK, ls="--", lw=1)
     axes[0].text(BW, len(order) - 0.4, f" DRAM {BW:.0f}", fontsize=6.5, color=INK)
-    axes[0].set_xlabel("Decode effective bandwidth (GB/s)")
+    axes[0].set_xlabel("Bandwidth (GB/s)")
     axes[0].set_title("(a) Decode (memory-bound)", loc="left", fontsize=8, color=INK)
     axes[1].barh(list(y), pre.GFLOPs, color=BLUE)
     axes[1].set_xlabel("Prefill achieved GFLOP/s")

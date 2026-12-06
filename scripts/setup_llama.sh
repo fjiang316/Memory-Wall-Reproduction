@@ -29,7 +29,7 @@ if [[ ! -x "$LLAMA_BIN/llama-bench" ]]; then
   EXTRA=()
   [[ "$(uname)" == "Darwin" ]] && EXTRA=(-DGGML_METAL=OFF)   # CPU only, same as the i7 runs
   cmake -S third_party/llama.cpp -B third_party/llama.cpp/build -DCMAKE_BUILD_TYPE=Release \
-        -DLLAMA_CURL=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=ON "${EXTRA[@]}" > /dev/null
+        -DLLAMA_CURL=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=OFF "${EXTRA[@]}" > /dev/null
   cmake --build third_party/llama.cpp/build -j "$(ncpu)" \
         --target llama-bench llama-batched-bench llama-quantize > /dev/null
 fi
@@ -61,7 +61,11 @@ if (( ! SMALL )); then
   if [[ "${BIG:-0}" == 1 ]]; then quant models/qwen2.5-1.5b-F16.gguf models/qwen2.5-1.5b-F32.gguf F32; fi
 
   echo "== Qwen2.5-3B"
-  fetch Qwen2.5-3B-Instruct-GGUF qwen2.5-3b-instruct-q8_0.gguf models/qwen2.5-3b-Q8_0.gguf
+  # 3B Q8_0 is 3.3 GB: skip it on machines with < 12 GB RAM (e.g. an 8 GB M1)
+  MEM_GB=$(( $( (sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/ {print $2*1024}' /proc/meminfo) ) / 1073741824 ))
+  if (( MEM_GB >= 12 )); then
+    fetch Qwen2.5-3B-Instruct-GGUF qwen2.5-3b-instruct-q8_0.gguf models/qwen2.5-3b-Q8_0.gguf
+  fi
   fetch Qwen2.5-3B-Instruct-GGUF qwen2.5-3b-instruct-q4_0.gguf models/qwen2.5-3b-Q4_0.gguf
 fi
 
