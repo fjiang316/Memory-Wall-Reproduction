@@ -22,12 +22,47 @@ models/       downloaded/converted model files (NOT committed, see .gitignore)
 
 | ID | What | Status |
 |----|------|--------|
-| E0 | Machine characterization: DRAM bandwidth, cache-level bandwidth sweep, peak GFLOP/s, roofline | scripts ready |
+| E0 | Machine characterization: DRAM bandwidth, cache-level bandwidth sweep, peak GFLOP/s, roofline | **done** (i7-1260P) |
 | E1 | Reproduction of paper Figure 3 (BERT-Base/Large vs GPT-2) | scripts ready |
-| E2 | H1: bandwidth model predicts decode speed | todo |
-| E3 | H2: quantization speedup vs bytes saved | todo |
-| E4 | H3: batch size / prompt length flips the bottleneck | todo |
-| E5 | H4: performance vs efficiency cores | todo |
+| E2 | H1: bandwidth model predicts decode speed | scripts ready (`scripts/run_llm.sh`) |
+| E3 | H2: quantization speedup vs bytes saved | scripts ready (`scripts/run_llm.sh`) |
+| E4 | H3: batch size flips the bottleneck | scripts ready (`scripts/run_llm.sh`) |
+| E5 | H4: performance vs efficiency cores | scripts ready (`scripts/run_e5.ps1`, Windows) |
+| Report | ISCA'19 template, `report/` | draft; numbers fill in from `results/` |
+
+## Run order on the i7 laptop (everything left to do)
+
+All in WSL unless marked. Plugged in, Windows power mode **Best performance**, other apps closed.
+
+```bash
+cd ~/Memory-Wall-Reproduction && git pull && source cse240a/bin/activate
+sudo apt install -y cmake curl                       # once, for llama.cpp
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # once, for E1
+pip install -r requirements.txt
+
+bash scripts/run_e1.sh --quick && bash scripts/run_e1.sh    # E1, ~15-30 min
+bash scripts/setup_llama.sh                                 # builds llama.cpp, downloads models, ~20-40 min
+bash scripts/run_llm.sh --quick                             # 2-min smoke test
+bash scripts/run_llm.sh                                     # E2+E3+E4, ~30-45 min
+python3 analysis/llm_plot.py
+```
+
+E5 (Windows PowerShell, not WSL), from the repo folder as Windows sees it:
+
+```powershell
+cd \\wsl.localhost\Ubuntu\home\<you>\Memory-Wall-Reproduction
+powershell -ExecutionPolicy Bypass -File scripts\run_e5.ps1        # ~10-15 min
+```
+
+Back in WSL:
+
+```bash
+python3 analysis/llm_plot.py
+cd report && make && cd ..              # report/main.pdf; red ?? = experiment not run yet
+git add results report && git commit -m "E1-E5 results" && git push
+```
+
+Also fill in `results/sysinfo_manual.md` (memory speed from Task Manager -> Performance -> Memory).
 
 ## One-time setup (Windows 11 laptop)
 
@@ -111,6 +146,31 @@ Outputs:
 
 How it maps to the paper: see the docstrings in `analysis/counts.py` (what is counted,
 why the GPT-2 LM head is excluded from FLOPs) and `bench/e1_fig3.py` (what is timed).
+
+## Running E2-E5 (llama.cpp): details
+
+`scripts/setup_llama.sh` clones llama.cpp at the pinned release (b13024) into
+`third_party/` (not committed), builds it CPU-only with `GGML_NATIVE=ON`, downloads
+Qwen2.5-Instruct 0.5B/1.5B (FP16) and 3B (Q8_0, Q4_0) from Hugging Face, and makes
+F32/Q8_0/Q4_0/Q4_K_M from each FP16 file with `llama-quantize`, so all formats of one
+model share the same weights. Needs ~20 GB of disk. `BIG=1` also makes the 6 GB F32
+1.5B file (only if WSL has more than 8 GB of RAM).
+
+`scripts/run_llm.sh [--quick] [e2] [e3] [e4]` writes:
+
+- `results/e2_threads.csv`, `results/llm_threads.txt`  decode thread sweep, best thread count
+- `results/e2_models.csv`   decode tokens/s for every model x format (H1)
+- `results/e3_quant.csv`    decode tg128 + prefill pp512 per format (H2)
+- `results/e4_batched.jsonl`, `results/e4_ubatch.csv`  batched decode 1-64, prefill micro-batch 1-512 (H3)
+
+`scripts/run_e5.ps1` (Windows) reads the P/E-core map from Windows, downloads the
+official llama.cpp b13024 Windows CPU build, and pins llama-bench to six core sets ->
+`results/e5_cpusets.csv`, `results/e5_cores.csv` (H4).
+
+`analysis/llm_plot.py` -> `results/figures/e2_*.png, e3_quant, e4_batch, e5_cores` and
+`results/llm_summary.json`. `analysis/make_numbers.py` (run by `make` in `report/`)
+turns every result into a LaTeX macro in `report/numbers.tex`, so the report text
+updates itself when results change.
 
 ## Sharing with your partner (GitHub)
 

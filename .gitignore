@@ -11,3 +11,5 @@ report/*.out
 report/*.bbl
 report/*.blg
 cse240a/
+third_party/
+report/main.pdf

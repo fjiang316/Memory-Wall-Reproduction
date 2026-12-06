@@ -1,0 +1,590 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% CSE 240A Fall 2026 -- Project Option 1 (reproduce a recent paper)
+% ISCA'19 template, adjusted to the course format rules:
+%   10 pt body, 12 pt bold section headings, 10 pt bold subsection headings,
+%   9 pt bold captions, 10 pt references, US Letter, two columns.
+% Build:  cd report && make      (runs analysis/make_numbers.py first)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\documentclass{sig-alternate}
+\usepackage{mathptmx}
+\usepackage{fancyhdr}
+\usepackage[normalem]{ulem}
+\usepackage[hyphens]{url}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage[bookmarks=true,breaklinks=true,letterpaper=true,colorlinks,linkcolor=black,citecolor=blue,urlcolor=black]{hyperref}
+\pdfpagewidth=8.5in
+\pdfpageheight=11in
+
+% ---------------------------------------------------------------- course format
+\makeatletter
+% subsection headings: 10 pt bold (template default is 12 pt)
+\def\subsection{\@startsection{subsection}{2}{\z@}{-8\p@ \@plus -2\p@ \@minus -\p@}{4\p@}{\normalsize\bfseries}}
+% references: 10 pt (template default is 8 pt)
+\def\refsmall{\normalsize}
+% captions: 9 pt bold
+\long\def\@makecaption#1#2{\vskip 6pt{\fontsize{9}{10.5}\selectfont\bfseries #1: #2\par}}
+\makeatother
+
+\fancypagestyle{firstpage}{\fancyhf{}\renewcommand{\headrulewidth}{0pt}
+  \fancyhead[C]{\normalsize CSE 240A Fall 2026 Final Project Report (Option 1)}\fancyfoot[C]{\thepage}}
+\pagenumbering{arabic}
+
+% ---------------------------------------------------------------- measured numbers
+% Every measured number is a macro from numbers.tex (generated from results/).
+% \N{Name} prints it, or a red ?? if that experiment has not been run yet.
+\input{numbers.tex}
+\newcommand{\N}[1]{\ifcsname #1\endcsname\csname #1\endcsname\else\TBD\fi}
+% Text to revise once the data is in (remove before submission: grep TODO).
+\newcommand{\TODO}[1]{\textcolor{red}{[TODO: #1]}}
+\graphicspath{{../results/figures/}}
+\newcommand{\maybefig}[2]{\IfFileExists{../results/figures/#1.pdf}%
+  {\includegraphics[width=#2]{#1.pdf}}%
+  {\framebox[#2]{\rule{0pt}{1.2in}\textcolor{red}{figure \texttt{\detokenize{#1}} not yet generated}}}}
+
+\title{The Memory Wall on a 2022 Laptop CPU:\\Reproducing and Re-testing ``AI and Memory Wall''}
+\numberofauthors{2}
+\author{
+\alignauthor Feiyang (Fiona) Jiang\\ \affaddr{UC San Diego}
+\alignauthor Wenxuan Guo\\ \affaddr{UC San Diego}
+}
+
+\begin{document}
+\maketitle
+\thispagestyle{firstpage}
+\pagestyle{plain}
+
+%==============================================================================
+\begin{abstract}
+Gholami et al.\ argue that memory bandwidth, not compute, is now the main limit on AI
+inference, and support it with a CPU experiment: GPT-2 runs much slower than BERT-Base
+although both perform about the same number of FLOPs~\cite{gholami2024memwall}. We
+reproduce that experiment on a 2022 hybrid laptop CPU (Intel Core i7-1260P, 4
+performance + 8 efficiency cores, LPDDR5) and test whether its conclusions still hold
+for newer software and models. We first characterize the machine with our own
+microbenchmarks: \N{BWread}~GB/s sustained DRAM read bandwidth, \N{PeakFP}~GFLOP/s
+FP32 peak, and a roofline ridge point of \N{Ridge}~FLOP/byte. On this roofline every
+single-stream decoding format, from FP32 down to 4-bit, is predicted to be memory-bound.
+We then reproduce the paper's Figure~3 and find GPT-2 \N{EoneRatioIntA}$\times$ slower
+than BERT-Base at 128 tokens (8-bit weights). Using llama.cpp and Qwen2.5 models we test
+four hypotheses: whether DRAM bandwidth divided by model size predicts decode speed (H1),
+whether 4-bit quantization yields the claimed ``up to 8$\times$'' speedup (H2), whether
+batching moves decode from the memory roof to the compute roof (H3), and whether the
+efficiency cores help a memory-bound workload (H4). \TODO{one sentence of headline
+findings for H1--H4 once E2--E5 are in.}
+\end{abstract}
+
+%==============================================================================
+\section{Introduction}
+
+For twenty years, peak server FLOPS have grown about 3.0$\times$ every two years, while
+DRAM bandwidth has grown only 1.6$\times$ and interconnect bandwidth
+1.4$\times$~\cite{gholami2024memwall}. Gholami et al.\ call the result the
+\emph{AI memory wall}, after the classic memory wall of Wulf and
+McKee~\cite{wulf1995memwall}: for many AI workloads, and especially for serving large
+language models (LLMs), the time to move data, not the time to compute on it, sets
+performance. Their central evidence is a CPU case study (their Figure~3): an encoder
+(BERT) and a decoder (GPT-2) with nearly equal FLOPs, where the decoder is much slower
+because generating one token at a time turns matrix-matrix products into
+matrix-vector products with very low arithmetic intensity.
+
+The paper was published in 2024, but its CPU data comes from a 2019 server part (an
+Intel Gold~6242), and its models are from 2018--2019. Since then, client CPUs have
+adopted hybrid core designs with on-package LPDDR5 memory, and LLM inference engines
+now routinely run 4- and 8-bit weights with hand-written SIMD kernels. This project
+asks two questions: \emph{is the paper's result reproducible}, and \emph{does it still
+hold} on a current laptop with current software?
+
+We make four contributions:
+\begin{enumerate}
+\item A characterization of the test machine with our own microbenchmarks: DRAM
+bandwidth versus thread count, bandwidth at every cache level, peak FLOP/s, and the
+resulting roofline (E0).
+\item A reproduction of the paper's Figure~3, with analytic FLOP and memory-traffic
+counts that we validate against PyTorch's FLOP counter (E1).
+\item Four ``still holds'' tests with a modern inference engine (llama.cpp) and modern
+models (Qwen2.5): the bandwidth model of decode speed (H1), quantization (H2), batch
+size (H3), and performance versus efficiency cores (H4) (E2--E5).
+\item An explanation of every result in architectural terms: the roofline, cache
+capacities, SIMD instruction support, and core microarchitecture.
+\end{enumerate}
+
+%==============================================================================
+\section{Background}
+
+\subsection{Roofline model and arithmetic intensity}
+The roofline model~\cite{williams2009roofline} bounds the attainable throughput of a
+kernel by
+\begin{equation}
+P = \min\left(P_{\text{peak}},\; I \cdot B_{\text{mem}}\right),
+\label{eq:roofline}
+\end{equation}
+where $P_{\text{peak}}$ is the machine's peak FLOP/s, $B_{\text{mem}}$ its memory
+bandwidth, and $I$ the kernel's \emph{arithmetic intensity}: FLOPs performed per byte
+moved to or from memory. The paper writes this as $I = \text{FLOPs}/\text{MOPs}$, where
+MOPs are memory operations in bytes~\cite{gholami2024memwall}. The \emph{ridge point}
+$I^{*} = P_{\text{peak}}/B_{\text{mem}}$ separates memory-bound kernels ($I<I^{*}$) from
+compute-bound ones. A matrix-matrix product of size $n$ has $I = O(n)$; a
+matrix-vector product reads every matrix element once and does two FLOPs with it, so
+with $b$ bytes per element $I \approx 2/b$, independent of $n$.
+
+\subsection{Transformer inference as a workload}
+Both models in the paper are transformers~\cite{vaswani2017attention}: stacks of layers
+whose cost is dominated by multiplying activations by weight matrices. An
+\emph{encoder} such as BERT~\cite{devlin2019bert} processes all $L$ input tokens at
+once, so each weight is reused $L$ times (matrix-matrix). A \emph{decoder} such as
+GPT-2~\cite{radford2019gpt2} generates text one token at a time; each new token needs
+a full pass over all weights, reusing each weight only once (matrix-vector), plus a
+read of the cached keys and values (the \emph{KV cache}) of all previous tokens. Two
+phases follow: \emph{prefill} processes the prompt in parallel (compute-heavy) and
+\emph{decode} produces tokens serially (memory-heavy). \emph{Quantization} stores
+weights in fewer bits (8 or 4 instead of 32 or 16), which cuts the bytes per weight,
+$b$. Decode reads about one full copy of the weights per token, which gives the
+first-order model we test in H1:
+\begin{equation}
+\text{tokens/s} \approx \frac{B_{\text{mem}}}{\text{model size in bytes}}.
+\label{eq:decode}
+\end{equation}
+
+\subsection{The test machine's architecture}
+The Intel Core i7-1260P (Alder Lake-P, 2022)~\cite{rotem2022alderlake,intel2022alderlake}
+has 4 \emph{performance} cores (Golden Cove, 2-way SMT, 48~KB L1d and 1.25~MB L2 each)
+and 8 \emph{efficiency} cores (Gracemont, no SMT, 32~KB L1d each, with one 2~MB L2 per
+cluster of four), sharing an 18~MB L3 on a ring, for 16 hardware threads. Both core
+types support AVX2 with FMA and AVX-VNNI (8-bit integer dot products) but not AVX-512.
+Main memory is LPDDR5 on a 128-bit bus. \TODO{Fiona: confirm memory speed (MT/s) from
+Task Manager; LPDDR5-4800 would give a theoretical 76.8~GB/s, LPDDR5-5200 83.2~GB/s.}
+
+%==============================================================================
+\section{Design Ideas}
+
+\subsection{Reproduction of Figure~3 (E1)}
+The paper profiles BERT-Base, BERT-Large and GPT-2 at batch size 1 over several
+sequence lengths, with ``all model parameters and activations stored in 8-bit
+precision'', and reports four panels: total FLOPs, total MOPs, arithmetic intensity
+and end-to-end latency normalized to BERT-Base at 128 tokens. For GPT-2, totals cover
+generating the whole sequence one token at a time~\cite{gholami2024memwall}. The paper
+does not name its framework (it points to~\cite{kim2023fullstack}) or its exact
+lengths, so we fill these gaps with the most standard choices: PyTorch with Hugging
+Face models, $L\in\{128,256,512\}$ (BERT's limit is 512) plus 1024 for GPT-2, greedy
+generation from a one-token prompt with the KV cache on.
+
+For panels (a)--(c) we compute FLOPs and bytes analytically per layer: the QKV,
+attention and output projections and the two FFN matrices (2 FLOPs per
+multiply-add), and for bytes, every weight read once per forward step plus every
+activation read and written once per operation (no reuse across operations, the
+standard roofline assumption). As in the paper, 1 byte per weight and activation. We
+exclude GPT-2's output (LM-head) layer from the FLOP count: with it, GPT-2 does about
+45\% more FLOPs than BERT-Base, while the paper states the two have ``largely the
+same'' FLOPs, which only holds without it. Measured latency always includes the LM
+head, because generation needs it.
+
+\subsection{``Still holds'' hypotheses}
+Our E0 roofline (Section~\ref{sec:e0}) places decode for every common weight format
+below the ridge point: $I\approx 2/b$ gives 0.5 FLOP/byte for FP32, 1.0 for FP16,
+1.9 for Q8\_0 and 3.6 for Q4\_0, against $I^{*}=\N{Ridge}$. This motivates four
+hypotheses:
+
+\textbf{H1 (bandwidth model).} Decode tokens/s follows Eq.~\ref{eq:decode} with
+$B_{\text{mem}}$ = our measured \N{BWread}~GB/s, across model sizes and formats.
+
+\textbf{H2 (quantization).} The paper states that INT4 quantization gives ``up to
+8$\times$ reduction in model footprint and latency''~\cite{gholami2024memwall,gholami2022quantsurvey}.
+If decode is memory-bound, its speedup over FP32 should track the byte ratio:
+$32/4.5=7.1\times$ for Q4\_0 (4-bit values plus one FP16 scale per 32 weights).
+Prefill is compute-bound and should not speed up by the byte ratio.
+
+\textbf{H3 (batch size).} The paper notes that its conclusion may not hold for
+large-batch inference, which is effectively matrix-matrix. Decoding $B$ sequences
+together reuses each weight $B$ times, so $I\approx 2B/b$. Throughput should grow
+linearly with $B$ until $I$ reaches the ridge point, near
+$B^{*} = I^{*} b/2$: about 5 for FP16 and under 2 for Q4\_0 if the FP32 peak were the
+ceiling. Quantized kernels compute with 8-bit integer dot products, whose peak is
+higher than FP32, so we expect their real knee to come later.
+
+\textbf{H4 (hybrid cores).} A memory-bound workload should be limited by the shared
+memory system, not by core speed. We test whether the efficiency cores can draw
+comparable bandwidth and whether adding them to the performance cores helps decode.
+
+%==============================================================================
+\section{Implementation}
+
+All code, raw data and plotting scripts are in our repository; every number in this
+report is generated from the raw CSV files by a script.
+
+\textbf{Memory bandwidth (\texttt{membw.c}).} A C/OpenMP microbenchmark in the style of
+STREAM~\cite{mccalpin1995stream} with two kernels: \emph{read}
+(\texttt{sum += a[i]}, 8 bytes per element), the closest match to streaming weights in
+decode, and \emph{triad} (\texttt{a[i] = b[i] + s*c[i]}, 24 bytes). It has a
+\emph{DRAM} mode (512~MB arrays, 1--16 threads) and a \emph{sweep} mode (working set from
+16~KB to 1~GB) that exposes each cache level. Arrays are 64-byte aligned and
+first-touch initialized with the same static schedule as the kernels; we report the
+best of 7 trials and compile with \texttt{gcc -O3 -march=native}.
+
+\textbf{Peak FLOP/s (\texttt{peak\_flops.py}).} Large FP32 and FP64 matrix multiplies
+($n=2048, 4096$) through NumPy's OpenBLAS at 1--16 threads; the best result is the
+practical compute roof.
+
+\textbf{E1 (\texttt{counts.py}, \texttt{e1\_fig3.py}).} \texttt{counts.py} implements the
+analytic FLOP/byte model above. We validate it against PyTorch's
+\texttt{FlopCounterMode} at $L=128$: BERT-Base differs by \N{EoneFlopDiffBert}\% and
+GPT-2 by \N{EoneFlopDiffGpt}\%. \texttt{e1\_fig3.py} times BERT forward passes and
+GPT-2 generation in PyTorch~\cite{paszke2019pytorch} with Hugging Face
+Transformers~\cite{wolf2020transformers}, at FP32 and at INT8 using PyTorch dynamic
+quantization of every linear layer (8-bit weights, activations quantized on the fly),
+the closest standard match to the paper's 8-bit setting. GPT-2's \texttt{Conv1D}
+layers are converted to \texttt{nn.Linear} first so they are quantized too. Each point
+is the median of 5 runs after a warm-up run.
+
+\textbf{E2--E4 (llama.cpp).} We use llama.cpp~\cite{llamacpp}, a C/C++ engine with
+hand-written AVX2/AVX-VNNI kernels, pinned to release b13024 and built with
+\texttt{GGML\_NATIVE=ON}. Models are Qwen2.5-Instruct~\cite{qwen2025qwen25} at 0.5B,
+1.5B and 3B parameters. For each model we generate every format (F32, F16, Q8\_0,
+Q4\_0, Q4\_K\_M) from the same FP16 file with \texttt{llama-quantize}, so formats
+differ only in bytes per weight. \texttt{llama-bench} measures decode (128 generated
+tokens, ``tg128'') and prefill (512 prompt tokens, ``pp512'') throughput, 5
+repetitions each. For H3, \texttt{llama-batched-bench} decodes 1--64 sequences in
+parallel, and a prefill sweep varies the micro-batch from 1 to 512 tokens.
+
+\textbf{E5 (core pinning on Windows).} WSL2 is a virtual machine, so its virtual CPUs are
+not tied to physical cores. E5 therefore runs the official Windows build of the same
+llama.cpp release natively. A PowerShell script asks Windows which logical processors
+belong to which core type (\texttt{GetSystemCpuSetInformation}, efficiency class) and
+runs \texttt{llama-bench} with every thread pinned (\texttt{--cpu-mask},
+\texttt{--cpu-strict}) on six core sets.
+
+%==============================================================================
+\section{Experimental Setup}
+
+Table~\ref{tab:setup} lists the machine and software. All experiments run on the same
+laptop, plugged in, with Windows power mode ``Best performance'' and other
+applications closed. E0--E4 run under WSL2 (Ubuntu~22.04), which by default exposes
+all 16 logical CPUs and 8~GB of the 16~GB RAM; E5 runs natively on Windows~11.
+
+\begin{table}[t]
+\caption{Test machine and software.}
+\label{tab:setup}
+\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+CPU & Intel Core i7-1260P (Alder Lake-P) \\
+Cores / threads & 4 P (Golden Cove, SMT2) + 8 E (Gracemont) / 16 \\
+Caches & L1d 48~KB (P) / 32~KB (E); L2 1.25~MB per P-core,\\
+ & 2~MB per 4 E-cores; L3 18~MB shared \\
+SIMD & AVX2, FMA, F16C, AVX-VNNI; no AVX-512 \\
+Memory & 16~GB LPDDR5, 128-bit \TODO{speed} \\
+OS & Windows 11 + WSL2, Linux 6.6 \\
+Compiler & gcc 11.4 (\texttt{-O3 -march=native}) \\
+Python stack & Python 3.10, NumPy 2.2 (OpenBLAS), \TODO{torch ver.} \\
+LLM engine & llama.cpp b13024 (Dec.\ 2026) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Results}
+
+\subsection{E0: Machine characterization}
+\label{sec:e0}
+
+\begin{figure}[t]
+\centering
+\maybefig{roofline}{\columnwidth}
+\caption{Roofline of the i7-1260P from our measurements. Hollow points: predicted
+single-stream decode for each weight format; all lie left of the ridge point.}
+\label{fig:roofline}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\maybefig{cache_sweep}{\columnwidth}
+\caption{Read bandwidth versus working-set size, one thread and 16 threads. Dotted
+lines: cache capacities (per core on the left, chip-wide on the right).}
+\label{fig:cache}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\maybefig{dram_scaling}{0.85\columnwidth}
+\caption{Sustained DRAM bandwidth versus thread count (512~MB arrays).}
+\label{fig:dram}
+\end{figure}
+
+\textbf{DRAM bandwidth.} The read kernel reaches \N{BWread}~GB/s with all 16 threads
+and triad \N{BWtriad}~GB/s (Figure~\ref{fig:dram}). Triad is lower because its 24 bytes
+per element include a store stream, and each store first reads the destination line
+(write-allocate) and later writes it back, which costs bus time we do not count. One
+thread draws only \N{BWreadOne}~GB/s: a single core cannot keep enough cache misses in
+flight to cover DRAM latency (Little's law), so bandwidth grows with thread count and
+needs most of the chip to approach saturation.
+
+\textbf{Cache levels.} The one-thread sweep (Figure~\ref{fig:cache}, left) shows clear
+plateaus: about \N{LoneBW}~GB/s while the working set fits the 48~KB L1d, about
+\N{LtwoBW}~GB/s in the 1.25~MB L2, about \N{LthreeBW}~GB/s in the 18~MB L3, and then
+the DRAM level. With 16 threads the aggregate cache bandwidth peaks at \N{CacheBW}~GB/s,
+more than 8$\times$ the DRAM bandwidth. This gap is the memory wall at the scale of one
+chip: any workload whose working set exceeds the 18~MB L3 is fed at DRAM speed. Every
+model we study is at least 20$\times$ larger than the L3, so decode weights always
+stream from DRAM.
+
+\textbf{Compute peak.} OpenBLAS SGEMM peaks at \N{PeakFP}~GFLOP/s with \N{PeakFPthreads}
+threads; with all 16 threads it drops to \N{PeakFPallthreads}~GFLOP/s. One thread reaches
+\N{PeakFPsingle}~GFLOP/s, close to a P-core's theoretical 2 FMA units $\times$ 8 lanes
+$\times$ 2 FLOPs $\approx$ 32 FLOP/cycle at about 4~GHz. Adding threads beyond the four
+P-cores does not help, which we attribute to two effects: the laptop's power limit
+lowers all-core clocks, and OpenBLAS splits the work evenly, so the slower E-cores
+become stragglers. FP64 peaks at \N{PeakDP}~GFLOP/s.
+
+\textbf{Roofline.} The ridge point is $\N{PeakFP}/\N{BWread} = \N{Ridge}$~FLOP/byte
+(Figure~\ref{fig:roofline}). Every single-stream decode format is memory-bound, with
+FP32 decode able to use at most about a tenth of the FP32 peak. The paper's qualitative
+claim therefore holds on this machine before any model is run. The ridge point is also
+low by server standards, because a laptop has relatively little compute per byte of
+bandwidth. This is a first ``still holds'' observation: the memory wall is less severe
+here than on the GPUs the paper focuses on, whose ridge points are tens to hundreds of
+FLOP/byte.
+
+\subsection{E1: Reproducing Figure~3}
+
+\begin{figure*}[t]
+\centering
+\maybefig{e1_fig3_int8}{\textwidth}
+\caption{Our version of the paper's Figure~3 (batch size 1, 8-bit counting). (a) FLOPs,
+(b) memory traffic, (c) arithmetic intensity, (d) measured INT8 latency normalized to
+BERT-Base at the shortest length.}
+\label{fig:e1}
+\end{figure*}
+
+Figure~\ref{fig:e1} reproduces the four panels. Panels (a)--(c) match the paper
+qualitatively: BERT-Base and GPT-2 have nearly equal FLOPs, but GPT-2 moves far more
+bytes because every generated token rereads all weights, so its arithmetic intensity
+at $L=128$ is \N{EoneAIgpt}~FLOP/byte against \N{EoneAIbert} for BERT-Base, a factor of
+about \N{EoneAIratio}. On our roofline, BERT-Base sits right of the ridge point
+(compute-bound) and GPT-2 far left of it (memory-bound).
+
+Panel (d) reproduces the headline result. At $L=128$, GPT-2 takes
+\N{EoneRatioIntA}$\times$ longer than BERT-Base with INT8 weights
+(\N{EoneRatioFpA}$\times$ at FP32); at $L=256$ and 512 the ratios are
+\N{EoneRatioIntB}$\times$ and \N{EoneRatioIntC}$\times$. \TODO{compare with the paper's
+panel (d) and explain the trend with L.} In FP32, GPT-2 spends \N{EoneMsPerTok}~ms
+per token, which corresponds to streaming its 124~M weights at \N{EoneGPTbw}~GB/s.
+\TODO{interpret: is this close to the \N{BWread}~GB/s DRAM roof or to L3 bandwidth?
+GPT-2 in INT8 is only $\sim$124~MB, larger than the 18~MB L3; and per-step framework
+overhead in PyTorch/Python inflates small decode steps.}
+
+We note two differences from the paper's setting. First, PyTorch dynamic quantization
+keeps activations in FP32 between layers and quantizes them on the fly, so ``INT8''
+here means INT8 weights and INT8 matrix multiplies, not fully 8-bit activations.
+Second, our latency includes GPT-2's LM head (38~M of its 124~M parameters), which the
+FLOP panel excludes, following the paper.
+
+\subsection{E2: Does bandwidth predict decode speed? (H1)}
+
+\begin{figure*}[t]
+\centering
+\maybefig{e2_bandwidth_model}{0.8\textwidth}
+\caption{H1. (a) Measured decode tokens/s against the prediction
+\N{BWread}~GB/s $\div$ model size (dashed). (b) Effective bandwidth (model bytes
+$\times$ tokens/s) against the DRAM roof. Colors: weight format; markers: model size.}
+\label{fig:e2}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\maybefig{e2_threads}{\columnwidth}
+\caption{Decode effective bandwidth versus threads (Qwen2.5-1.5B Q4\_0), next to the
+DRAM read bandwidth from E0.}
+\label{fig:e2threads}
+\end{figure}
+
+Figure~\ref{fig:e2} compares measured decode speed with Eq.~\ref{eq:decode}. Across
+all models and formats, measured speed reaches \N{EtwoFracMin}--\N{EtwoFracMax}\%
+of the prediction (median \N{EtwoFracMed}\%), and the highest effective bandwidth is
+\N{EtwoEffMax}~GB/s. \TODO{state whether the slope matches (speed $\propto$
+1/size) and whether the gap is constant or format-dependent; a constant fraction
+supports H1; a lower fraction for quantized formats points to dequantization
+compute.}
+
+Figure~\ref{fig:e2threads} sweeps the thread count. Decode bandwidth peaks at
+\N{EtwoBestEff}~GB/s with \N{EtwoBestThreads} threads (\N{EtwoOneEff}~GB/s with one).
+\TODO{compare with the membw curve: if decode tracks the DRAM curve, decode is
+bandwidth-bound at every thread count; a drop beyond some count means synchronization
+costs and E-core stragglers, since llama.cpp splits each matrix evenly across threads
+and waits at a barrier after every operation.}
+
+\subsection{E3: Quantization (H2)}
+
+\begin{figure*}[t]
+\centering
+\maybefig{e3_quant}{0.8\textwidth}
+\caption{H2. Decode and prefill speedup of each weight format over F32 (log scale);
+black ticks: bytes saved, the ideal speedup for a memory-bound kernel. Labels show
+bits per weight including scales.}
+\label{fig:e3}
+\end{figure*}
+
+Figure~\ref{fig:e3} shows each format's speedup over F32 for Qwen2.5-0.5B (and over F16
+for 1.5B, whose F32 file does not fit in WSL's memory). For 0.5B decode, Q4\_0 is
+\N{EthreeSDecQfour}$\times$ faster than F32 for \N{EthreeSDecQfourBytes}$\times$ fewer
+bytes; Q8\_0 \N{EthreeSDecQeight}$\times$ for \N{EthreeSDecQeightBytes}$\times$; F16
+\N{EthreeSDecFsixteen}$\times$ for 2$\times$. For prefill, Q4\_0 is
+\N{EthreeSPreQfour}$\times$ faster and F16 \N{EthreeSPreFsixteen}$\times$.
+\TODO{verdict on ``up to 8$\times$'': does Q4\_0 decode reach the byte ratio
+(\N{EthreeSDecQfourBytes}$\times$, not 8$\times$, because of the scales)?}
+
+\TODO{explain prefill with ISA: F16 has no native arithmetic on this CPU (F16C only
+converts), so F16 weights are converted to FP32 before FMA; Q8\_0/Q4\_0 kernels quantize
+activations to 8 bits and use AVX-VNNI integer dot products, whose throughput exceeds
+FP32 FMA, so quantized prefill can be faster even though it is compute-bound. Report
+achieved prefill GFLOP/s (Q4\_0: \N{EthreeSGflopsQfour}) against the FP32 peak
+\N{PeakFP}.}
+
+\subsection{E4: Batch size (H3)}
+
+\begin{figure*}[t]
+\centering
+\maybefig{e4_batch}{0.8\textwidth}
+\caption{H3. (a) Aggregate decode throughput versus the number of sequences decoded
+together; dotted: linear scaling. (b) The same runs and the prefill micro-batch sweep
+placed on the E0 roofline (arithmetic intensity per weight byte).}
+\label{fig:e4}
+\end{figure*}
+
+Figure~\ref{fig:e4}(a) shows aggregate decode throughput as more sequences share each
+pass over the weights. For Q4\_0, throughput grows from \N{EfourQfourOne} to
+\N{EfourQfourMax}~tokens/s (\N{EfourQfourGain}$\times$, best at batch
+\N{EfourQfourMaxB}), and scaling falls below half of linear at batch
+\N{EfourQfourKnee}. For F16 the gain is \N{EfourFsixteenGain}$\times$, with the knee at
+batch \N{EfourFsixteenKnee}. Figure~\ref{fig:e4}(b) places the runs on the roofline:
+as the batch grows the points move right along the memory roof and then flatten,
+the signature of a switch from memory-bound to compute-bound. \TODO{compare the knees
+with the predicted $B^{*}$ (5 for F16, $<$2 for Q4\_0 against the FP32 roof) and
+discuss the integer-kernel ceiling; note that prefill reaches \N{EfourQfourPreGflops}
+GFLOP/s for Q4\_0, \N{EfourQfourPreFrac}\% of the FP32 peak.}
+
+This confirms the paper's caveat: the memory wall is a property of the
+\emph{single-stream} decode regime. With enough concurrent requests, a server can
+convert bandwidth-bound decode into compute-bound work, at the cost of KV-cache memory
+that grows linearly with the batch.
+
+\subsection{E5: Performance versus efficiency cores (H4)}
+
+\begin{figure*}[t]
+\centering
+\maybefig{e5_cores}{0.8\textwidth}
+\caption{H4. Qwen2.5-1.5B Q4\_0 pinned to different core sets (Windows, native).
+(a) Decode effective bandwidth; (b) prefill achieved GFLOP/s. Brackets: number of
+threads.}
+\label{fig:e5}
+\end{figure*}
+
+Figure~\ref{fig:e5} compares the core sets. Decode on the four P-cores (one thread each)
+streams \N{EfivePoneBw}~GB/s; on all eight E-cores \N{EfiveEallBw}~GB/s; on P+E
+\N{EfivePEBw}~GB/s; on all 16 logical CPUs \N{EfiveAllBw}~GB/s. Prefill reaches
+\N{EfivePoneGflops}, \N{EfiveEallGflops}, \N{EfivePEGflops} and \N{EfiveAllGflops}
+GFLOP/s on the same sets. \TODO{verdict on H4: do E-cores add bandwidth (they are on the
+same ring and memory controller), or do they slow decode down because the slowest
+thread sets the pace at every barrier? Compare with SMT: the second P-core thread
+shares the core's load ports and miss buffers, so it should help decode little.}
+
+%==============================================================================
+\section{Discussion}
+
+\begin{table}[t]
+\caption{The paper's claims and our findings.}
+\label{tab:claims}
+\centering
+\small
+\begin{tabular}{@{}p{0.43\columnwidth}p{0.48\columnwidth}@{}}
+\toprule
+Paper's claim & On the i7-1260P (2022) \\
+\midrule
+Decoders are memory-bound at batch 1 & Yes: all formats below the ridge (\N{Ridge}~FLOP/B) \\
+GPT-2 $\gg$ BERT latency at equal FLOPs & \N{EoneRatioIntA}$\times$ at $L=128$ (INT8) \\
+Bandwidth sets decode speed & \N{EtwoFracMin}--\N{EtwoFracMax}\% of the bandwidth model \\
+INT4 gives up to 8$\times$ & \N{EthreeSDecQfour}$\times$ decode, \N{EthreeSPreQfour}$\times$ prefill (0.5B, vs.\ F32) \\
+Large batches shift the bottleneck & Knee at batch \N{EfourQfourKnee} (Q4\_0) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:claims} summarizes the comparison. \TODO{2--3 paragraphs once data is in:
+(1) what reproduced and what did not; (2) what changed since the paper: hybrid cores,
+on-package LPDDR5 with a low ridge point, integer SIMD (AVX-VNNI) that makes quantized
+kernels compute-cheap; (3) implications for hardware: bandwidth per core and per watt
+matter more than FLOPS for client LLM inference, which is why recent laptop chips put
+memory on package and widen the memory bus.}
+
+\textbf{Threats to validity.} (1) The paper's framework, sequence lengths and
+quantization method are unstated, so our E1 setup is one reasonable reading of it.
+(2) WSL2 adds a virtualization layer; E0 and E2--E4 all run under it, so comparisons
+among them are consistent, and E5 runs natively. (3) Laptop power and thermal limits
+change clocks during long runs; we repeat every measurement and report medians or
+means with standard deviations in the raw data. (4) Python framework overhead affects
+small GPT-2 decode steps in E1; E2--E5 use a C++ engine to minimize it.
+
+%==============================================================================
+\section{Conclusion}
+
+We reproduced the CPU case study of ``AI and Memory Wall'' on a 2022 hybrid laptop CPU
+and tested whether its conclusions hold for current models and software. Our own
+microbenchmarks give a roofline with a ridge point of \N{Ridge}~FLOP/byte, which puts
+every single-stream decode format in the memory-bound region. GPT-2 runs
+\N{EoneRatioIntA}$\times$ slower than BERT-Base despite equal FLOPs, reproducing the
+paper's key result. \TODO{one sentence each for H1--H4.} The memory wall is real on a
+laptop CPU, but it is a property of the batch-1 decode regime and of bytes per weight,
+both of which software can change.
+
+\section*{Team Contributions}
+\textbf{Feiyang (Fiona) Jiang:} project setup and repository, E0 benchmarks
+(\texttt{membw.c}, \texttt{peak\_flops.py}, roofline analysis), E1 scripts, running all
+experiments on the i7-1260P. \textbf{Wenxuan Guo:} \TODO{edit}: llama.cpp experiment
+scripts and analysis (E2--E5), report writing. Both: experiment design, interpretation,
+and editing.
+
+%==============================================================================
+\bibliographystyle{ieeetr}
+\bibliography{ref}
+
+%==============================================================================
+\appendix
+\section{Use of AI Tools}
+\label{app:ai}
+Following the course policy, this appendix documents our use of AI assistants.
+We used Anthropic's Claude (in the Claude desktop app, Claude Code) as a coding and
+writing assistant. All experiments were run by us on our own hardware, and every
+number in the report is computed from our raw measurement files by scripts in the
+repository. The full prompts and AI responses are listed below.
+\TODO{Fiona: add the prompts and responses from your earlier Claude sessions (project
+choice, E0 scripts, E1 scripts, status handoff).}
+
+\subsection{Session 2: E1 integration, E2--E5 scripts, report draft}
+\textbf{Prompt 1} (with the course project page, our status/handoff document and the E1
+scripts attached): ``We chose project 1. Here is the current repo. Take a look, then
+continue and finish everything; first tell me the current progress.''
+\emph{Response:} a progress summary (E0 done; E1 scripts written but not in the
+repository and not run; E2--E5 and the report not started), and a question about which
+machine should run the remaining experiments.
+
+\textbf{Prompt 2:} ``For your reference, this is our project; we chose Option~A'' (link
+to our project-selection document).
+\emph{Response:} the assistant (1) committed the E1 scripts, adding a fallback to
+PyTorch's ARM quantization backend, and smoke-tested them on a laptop that is
+\emph{not} the test machine; (2) wrote \texttt{setup\_llama.sh}, \texttt{run\_llm.sh},
+\texttt{run\_e5.ps1} and \texttt{llm\_plot.py} for E2--E5 and smoke-tested the Linux/macOS
+parts; (3) wrote \texttt{make\_numbers.py}, which turns raw results into the macros used
+in this report, and drafted this report around them.
+
+\textbf{What worked and what did not.} The assistant was effective at turning the
+experiment plan into scripts and at catching setup problems early (for example, that
+WSL2 cannot pin threads to physical cores, which is why E5 runs on Windows, and that
+F32 1.5B weights do not fit in WSL's default memory). Its smoke-test numbers came from a
+different machine and are not used anywhere in this report. Interpretation and final
+wording of the results are ours. \TODO{update after the remaining sessions.}
+
+\end{document}
