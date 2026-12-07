@@ -1,0 +1,2 @@
+bert-base  L=128: PyTorch counter   21.74 GFLOPs | ours   22.35 GFLOPs | diff +2.8%
+gpt2       L=128: PyTorch counter   21.74 GFLOPs | ours   22.05 GFLOPs | diff +1.4%

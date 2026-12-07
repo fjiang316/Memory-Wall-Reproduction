@@ -1,0 +1,34 @@
+{
+  "max_threads": 8,
+  "dram_read_GBps": 62.82,
+  "dram_triad_GBps": 58.59,
+  "peak_fp32_GFLOPs": 438.0,
+  "peak_fp64_GFLOPs": 231.7,
+  "peak_fp32_1thread_GFLOPs": 93.8,
+  "peak_fp32_source": "core SIMD FMA (simd-NEON)",
+  "peak_fp32_blas_GFLOPs": 891.0,
+  "cache_read_peak_GBps": 614.4,
+  "ridge_point_FLOP_per_byte": 6.97,
+  "decode_predictions": {
+    "FP32": {
+      "arith_intensity": 0.5,
+      "attainable_GFLOPs": 31.4,
+      "bound": "memory"
+    },
+    "FP16": {
+      "arith_intensity": 1.0,
+      "attainable_GFLOPs": 62.8,
+      "bound": "memory"
+    },
+    "Q8_0": {
+      "arith_intensity": 1.882,
+      "attainable_GFLOPs": 118.2,
+      "bound": "memory"
+    },
+    "Q4_0": {
+      "arith_intensity": 3.556,
+      "attainable_GFLOPs": 223.4,
+      "bound": "memory"
+    }
+  }
+}

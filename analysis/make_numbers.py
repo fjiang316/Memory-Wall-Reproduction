@@ -35,14 +35,27 @@ dram = pd.read_csv(RES / "e0_membw_dram.csv")
 rd = dram[dram.kernel == "read"].set_index("threads").best_GBps
 put("BWreadOne", rd.loc[rd.index.min()])
 fl = pd.read_csv(RES / "e0_flops.csv")
-f32 = fl[fl.dtype == "float32"].groupby("threads").best_GFLOPs.max()
+simd = fl[(fl.dtype == "float32") & fl.label.astype(str).str.startswith("simd")].groupby("threads").best_GFLOPs.max()
+blas = fl[(fl.dtype == "float32") & (fl.label.astype(str) == "blas")].groupby("threads").best_GFLOPs.max()
+f32 = simd if len(simd) else blas
 put("PeakFPthreads", int(f32.idxmax()), "{}")
 put("PeakFPallthreads", f32.loc[f32.index.max()], "{:.0f}")
+if 4 in f32.index:
+    put("PeakFPfour", f32.loc[4], "{:.0f}")        # the four P-cores
+if len(blas):
+    put("PeakBLASone", blas.loc[blas.index.min()], "{:.0f}")
+# working-set sweep, one thread (runs on a P-core): M1 P-core L1d 128 KB, P-cluster
+# L2 12 MB (SLC 8 MB is smaller than L2, so it adds no visible level), then DRAM
 sw = pd.read_csv(RES / "e0_membw_sweep.csv")
 s1 = sw[(sw.kernel == "read") & (sw.threads == 1)]
-put("LoneBW", s1[s1.working_set_bytes <= 48 * 1024].best_GBps.max(), "{:.0f}")
-put("LtwoBW", s1[(s1.working_set_bytes > 64 * 1024) & (s1.working_set_bytes <= 1024 * 1024)].best_GBps.median(), "{:.0f}")
-put("LthreeBW", s1[(s1.working_set_bytes > 2 * 1024**2) & (s1.working_set_bytes <= 8 * 1024**2)].best_GBps.median(), "{:.0f}")
+KB, MB = 1024, 1024**2
+put("LoneBW", s1[s1.working_set_bytes <= 96 * KB].best_GBps.max(), "{:.0f}")
+put("LtwoBW", s1[(s1.working_set_bytes >= 512 * KB) & (s1.working_set_bytes <= 6 * MB)].best_GBps.median(), "{:.0f}")
+put("LdramOneBW", s1[s1.working_set_bytes >= 64 * MB].best_GBps.median(), "{:.0f}")
+s8 = sw[(sw.kernel == "read") & (sw.threads == sw.threads.max())]
+put("LdramAllBW", s8[s8.working_set_bytes >= 64 * MB].best_GBps.median(), "{:.0f}")
+put("BWpeakTheory", 68.3)
+put("BWfrac", 100 * e0["dram_read_GBps"] / 68.3, "{:.0f}")
 
 # ---------------------------------------------------------------- E1
 for prec in ("int8", "fp32"):
@@ -51,7 +64,7 @@ for prec in ("int8", "fp32"):
         continue
     d = pd.read_csv(p)
     piv = d.pivot(index="L", columns="model", values="median_s")
-    P = prec.replace("int", "Int").replace("fp", "Fp")
+    P = {"int8": "Int", "fp32": "Fp"}[prec]   # TeX macro names cannot contain digits
     for L in (128, 256, 512):
         if L in piv.index and {"gpt2", "bert-base"} <= set(piv.columns):
             Lw = {128: "A", 256: "B", 512: "C"}[L]
@@ -96,12 +109,18 @@ if p.exists():
         put("EtwoFracMax", 100 * s["e2"]["frac_of_prediction_max"], "{:.0f}")
         put("EtwoFracMed", 100 * s["e2"]["frac_of_prediction_median"], "{:.0f}")
         put("EtwoEffMax", s["e2"]["eff_GBps_max"])
+        r2 = pd.DataFrame(s["e2"]["rows"])
+        put("EtwoEffMin", r2.eff_GBps.min())
+        put("EtwoN", len(r2), "{}")
     if "e2_threads" in s:
         t = pd.DataFrame(s["e2_threads"])
         best = t.loc[t.avg_ts.idxmax()]
         put("EtwoBestThreads", int(best.n_threads), "{}")
         put("EtwoBestEff", best.eff_GBps)
         put("EtwoOneEff", t.loc[t.n_threads.idxmin()].eff_GBps)
+        put("EtwoAllEff", t.loc[t.n_threads.idxmax()].eff_GBps)
+        put("EtwoAllThreads", int(t.n_threads.max()), "{}")
+        put("EtwoAllDrop", 100 * (1 - t.loc[t.n_threads.idxmax()].avg_ts / best.avg_ts), "{:.0f}")
     if "e3" in s:
         e3 = pd.DataFrame(s["e3"])
         for size, S in (("0.5b", "S"), ("1.5b", "M")):
@@ -141,6 +160,7 @@ if p.exists():
             if len(g):
                 put(f"Efour{F}PreGflops", g.GFLOPs.max(), "{:.0f}")
                 put(f"Efour{F}PreFrac", 100 * g.GFLOPs.max() / e0["peak_fp32_GFLOPs"], "{:.0f}")
+                put(f"Efour{F}UbOne", g.sort_values("n_ubatch").avg_ts.iloc[0])
     if "e5" in s:
         dec = pd.DataFrame(s["e5"]["decode"]).set_index("config")
         pre = pd.DataFrame(s["e5"]["prefill"]).set_index("config")
@@ -162,8 +182,9 @@ if p.exists():
 p = RES / "e5_membw.csv"
 if p.exists():
     m = pd.read_csv(p).set_index("config")
-    for c, N in (("P-cores, 1 thread", "Pone"), ("P-cores, 4 threads", "Pfour"),
-                 ("E-cores, 1 thread", "Eone"), ("E-cores, 4 threads", "Efour"), ("All 8 cores", "All")):
+    for c, N in (("P-cores, 1 thread", "Pone"), ("P-cores, 2 threads", "Ptwo"), ("P-cores, 4 threads", "Pfour"),
+                 ("E-cores, 1 thread", "Eone"), ("E-cores, 2 threads", "Etwo"),
+                 ("E-cores, 4 threads", "Efour"), ("All 8 cores", "All")):
         if c in m.index:
             put(f"Efive{N}Membw", m.loc[c, "best_GBps"])
 

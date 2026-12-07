@@ -21,6 +21,9 @@
 #include <omp.h>
 #include <stdint.h>
 #include <stdio.h>
+#if defined(__aarch64__) || defined(__arm64__)
+#include <arm_neon.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,13 +74,24 @@ static double time_read(const double *a, size_t n, long reps) {
         for (long r = 0; r < reps; r++) {
             /* 32 independent partial sums -> several SIMD accumulators, so the
              * loop is limited by loads, not by floating-point add latency. */
-            double acc[32] = {0};
             size_t i = lo;
+            double s = 0.0;
+#if defined(__aarch64__) || defined(__arm64__)
+            /* clang does not vectorize the generic loop below on Apple M1 (strict FP
+             * ordering), which caps it at ~36 GB/s per core at every level of the
+             * hierarchy. Explicit NEON: 8 independent 128-bit accumulators. */
+            float64x2_t v[8];
+            for (int j = 0; j < 8; j++) v[j] = vdupq_n_f64(0.0);
+            for (; i + 16 <= hi; i += 16)
+                for (int j = 0; j < 8; j++) v[j] = vaddq_f64(v[j], vld1q_f64(a + i + 2 * j));
+            for (int j = 0; j < 8; j++) s += vaddvq_f64(v[j]);
+#else
+            double acc[32] = {0};
             for (; i + 32 <= hi; i += 32)
                 for (int j = 0; j < 32; j++) acc[j] += a[i + j];
-            double s = 0.0;
-            for (; i < hi; i++) s += a[i];
             for (int j = 0; j < 32; j++) s += acc[j];
+#endif
+            for (; i < hi; i++) s += a[i];
             total += s;
             BARRIER();
         }

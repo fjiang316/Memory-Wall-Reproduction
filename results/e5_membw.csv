@@ -1,0 +1,8 @@
+config,threads,best_GBps,median_GBps
+"P-cores, 1 thread",1,62.649,62.502
+"P-cores, 2 threads",2,62.438,62.334
+"P-cores, 4 threads",4,60.652,60.403
+"E-cores, 1 thread",1,16.399,14.774
+"E-cores, 2 threads",2,24.713,23.956
+"E-cores, 4 threads",4,26.580,25.428
+"All 8 cores",8,58.772,58.604

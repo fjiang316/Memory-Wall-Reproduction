@@ -6,6 +6,7 @@ Every figure has a hardware quantity on an axis (GB/s, GFLOP/s, FLOP/byte, cores
            Model: decode reads every weight once per token, so
                tokens/s  ~=  DRAM bandwidth / model bytes
            "Effective bandwidth" = model bytes x tokens/s (what decode actually streamed).
+           Model bytes exclude token_embd: decode looks up one row of it per token.
   E3 (H2)  results/e3_quant.csv                    -> figures/e3_quant
            Speedup of each format over F32, decode vs prefill, against the byte ratio.
   E4 (H3)  results/e4_batched.jsonl, e4_ubatch.csv -> figures/e4_batch
@@ -47,13 +48,37 @@ def tag(fname: str):
     return size, fmt
 
 
+_EMBD = {}
+
+
+def embd(fname):
+    """(bytes, params) of the token-embedding table in a GGUF file. Decode reads only one
+    row of it per token (a lookup, not a GEMV), so it is not part of the weight stream.
+    The output projection is a separate tensor in these files and *is* streamed."""
+    key = Path(str(fname)).name
+    if key not in _EMBD:
+        sys.path.insert(0, str(ROOT / "third_party" / "llama.cpp" / "gguf-py"))
+        from gguf import GGUFReader
+        t = next(t for t in GGUFReader(ROOT / "models" / key).tensors if t.name == "token_embd.weight")
+        _EMBD[key] = (int(t.n_bytes), int(t.n_elements))
+    return _EMBD[key]
+
+
+def add_stream(d, col="model_filename"):
+    """GB = weight bytes streamed per token; mm_params = weights used in GEMV/GEMM."""
+    e = d[col].map(embd)
+    d["GB"] = (d.model_size - e.str[0]) / 1e9
+    d["mm_params"] = d.model_n_params - e.str[1]
+    return d
+
+
 def load_bench(name):
     p = RES / name
     if not p.exists():
         return None
     d = pd.read_csv(p)
     d[["size", "fmt"]] = d.model_filename.apply(lambda f: pd.Series(tag(f)))
-    d["GB"] = d.model_size / 1e9
+    add_stream(d)
     d["kind"] = d.n_gen.apply(lambda g: "decode" if g > 0 else "prefill")
     return d
 
@@ -63,6 +88,17 @@ def e2():
     d = load_bench("e2_models.csv")
     if d is None:
         return
+    # A model x format that is missing from E2b (e.g. a run lost to memory pressure) is
+    # taken from E3, which measures the identical test (tg128, same thread count).
+    q = load_bench("e3_quant.csv")
+    if q is not None:
+        q = q[(q.kind == "decode") & q.fmt.isin(["F16", "Q8_0", "Q4_0"])
+              & q.n_threads.isin(d.n_threads.unique())]
+        have = set(zip(d["size"], d.fmt))
+        extra = q[[(a, b) not in have for a, b in zip(q["size"], q.fmt)]]
+        if len(extra):
+            print("E2: from E3:", ", ".join(f"{a} {b}" for a, b in zip(extra["size"], extra.fmt)))
+            d = pd.concat([d, extra], ignore_index=True)
     d["pred_ts"] = BW / d.GB
     d["eff_GBps"] = d.GB * d.avg_ts
     d["frac_of_pred"] = d.avg_ts / d.pred_ts
@@ -92,7 +128,7 @@ def e2():
         ax2.plot(r.GB, r.eff_GBps, **kw)
     for a in axes:
         a.set_xscale("log")
-        a.set_xlabel("Model size = bytes read per token (GB)")
+        a.set_xlabel("Weight bytes streamed per token (GB)")
     ax.set_yscale("log")
     ax.set_ylabel("Decode tokens/s")
     ax.set_title("(a) Decode speed vs. bandwidth model", loc="left", fontsize=8, color=INK)
@@ -149,7 +185,7 @@ def e3():
                 "byte_ratio": g.loc[base_fmt, "GB"] / r.GB,
                 "bits_per_weight": 8 * r.model_size / r.model_n_params,
                 "eff_GBps": r.GB * r.avg_ts if kind == "decode" else float("nan"),
-                "GFLOPs": 2 * r.model_n_params * r.avg_ts / 1e9,
+                "GFLOPs": 2 * r.mm_params * r.avg_ts / 1e9,
             })
     s = pd.DataFrame(rows)
     s["fmt"] = pd.Categorical(s.fmt, FMT_ORDER, ordered=True)
@@ -188,7 +224,7 @@ def params_lookup():
         d = load_bench(name)
         if d is not None:
             for _, r in d.iterrows():
-                out[Path(r.model_filename).name] = (r.model_n_params, r.model_size)
+                out[Path(r.model_filename).name] = (r.mm_params, r.GB * 1e9)
     return out
 
 
@@ -205,8 +241,8 @@ def e4():
     b["GFLOPs"] = 2 * b.params * b.speed_tg / 1e9
     u = load_bench("e4_ubatch.csv")
     if u is not None:
-        u["AI"] = 2 * u.n_ubatch * u.model_n_params / u.model_size
-        u["GFLOPs"] = 2 * u.model_n_params * u.avg_ts / 1e9
+        u["AI"] = 2 * u.n_ubatch * u.mm_params / (u.GB * 1e9)
+        u["GFLOPs"] = 2 * u.mm_params * u.avg_ts / 1e9
     keep = ["model", "pl", "speed_tg", "AI", "GFLOPs"]
     b[keep].to_csv(RES / "e4_summary.csv", index=False, float_format="%.4g")
     summary["e4_batched"] = b[keep].round(3).to_dict("records")
@@ -230,6 +266,10 @@ def e4():
     ax = axes[1]
     xs = [2 ** (e / 8) for e in range(-8, 8 * 12)]
     ax.plot(xs, [min(PEAK, x * BW) for x in xs], color=INK, lw=1.6)
+    # int8 dot-product roof (SDOT: 16 int8 MACs per 128-bit op vs 4 FP32 FMAs), theoretical
+    ax.plot(xs, [min(4 * PEAK, x * BW) for x in xs], ":", color=INK2, lw=1.0)
+    ax.text(xs[-1], 4 * PEAK * 1.08, "int8 SDOT roof (4x FP32, theor.)", fontsize=6, color=INK2, ha="right")
+    ax.text(xs[-1], PEAK * 1.08, f"FP32 SIMD {PEAK:.0f}", fontsize=6, color=INK, ha="right")
     ax.axvline(PEAK / BW, color=GRID, lw=1)
     ax.text(PEAK / BW * 1.1, 0.04, f"ridge {PEAK / BW:.1f}", fontsize=6.5, color=INK2,
             transform=ax.get_xaxis_transform())
@@ -258,13 +298,13 @@ def e5():
     if not p.exists():
         return
     d = pd.read_csv(p)
-    d["GB"] = d.model_size / 1e9
+    add_stream(d)
     d["kind"] = d.n_gen.apply(lambda g: "decode" if g > 0 else "prefill")
     order = list(dict.fromkeys(d.config))
     dec = d[d.kind == "decode"].set_index("config").reindex(order)
     pre = d[d.kind == "prefill"].set_index("config").reindex(order)
     dec["eff_GBps"] = dec.GB * dec.avg_ts
-    pre["GFLOPs"] = 2 * pre.model_n_params * pre.avg_ts / 1e9
+    pre["GFLOPs"] = 2 * pre.mm_params * pre.avg_ts / 1e9
     summary["e5"] = {
         "decode": dec[["n_logical", "avg_ts", "eff_GBps"]].round(2).reset_index().to_dict("records"),
         "prefill": pre[["n_logical", "avg_ts", "GFLOPs"]].round(2).reset_index().to_dict("records"),
@@ -278,7 +318,7 @@ def e5():
     if "membw" in dec:
         axes[0].barh([i + 0.2 for i in y], dec.membw, 0.4, color=INK2, label="membw read (E5a)")
         axes[0].barh([i - 0.2 for i in y], dec.eff_GBps, 0.4, color=ORANGE, label="decode (E5b)")
-        axes[0].legend(frameon=False, fontsize=6, loc="lower right")
+        axes[0].legend(frameon=False, fontsize=6, loc="center right")
     else:
         axes[0].barh(list(y), dec.eff_GBps, color=ORANGE)
     labels = [f"{c} [{int(n)}]" for c, n in zip(order, dec.n_logical)]

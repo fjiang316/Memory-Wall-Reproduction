@@ -1,0 +1,306 @@
+#### state at start: Now drawing from 'AC Power'
+ lowpowermode         0
+#### run_all_mac.sh  started Mon Dec  7 01:31:16 PST 2026
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22544483)	46%; charging; (no estimate) present: true
+preflight: swap used 881 MB, memory free 50%, load { 3.80 2.39 2.85 }
+other apps running:
+609616  15.7 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacO
+206112   6.6 /Applications/Claude.app/Contents/MacOS/Claude
+164816   0.8 /Users/<user>/Library/Application Support/Claude/claude-code/2.1.334/0a42002829ef/c
+ 97040   0.2 /Users/<user>/Library/Application Support/Claude/claude-code/2.1.334/0a42002829ef/c
+ 95552   0.2 /System/Applications/System Settings.app/Contents/MacOS/System Settings
+ 84592   0.0 /System/Library/Input Methods/SCIM.app/Contents/PlugIns/SCIM_Extension.appex/Contents/M
+ 79872  34.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+ 70304   0.0 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+==== [01:31:16] sysinfo
+wrote results/sysinfo.txt
+Reminder: fill in memory type/speed in results/sysinfo_manual.md (Task Manager -> Performance -> Memory).
+==== [01:31:47] E0 benchmarks
+== building membw, peak_simd
+== DRAM bandwidth (arrays of 512 MB), threads: 1 2 4 8
+dram,read,1,536870912,36.635,36.505,35.772,12
+dram,triad,1,1610612736,57.325,48.484,32.610,4
+dram,read,2,536870912,60.694,59.295,58.219,12
+dram,triad,2,1610612736,56.244,52.841,40.911,4
+dram,read,4,536870912,60.041,56.611,52.735,12
+dram,triad,4,1610612736,54.250,46.813,38.099,4
+dram,read,8,536870912,55.875,54.853,51.359,12
+dram,triad,8,1610612736,47.756,43.230,34.647,4
+== working-set sweep (16 KB .. 524288 KB), 1 thread and 8 threads
+   124 rows
+== peak GFLOP/s, threads: 1 2 4 8
+float32  threads= 1 n= 2048  best=   888.2  median=   882.0 GFLOP/s
+float32  threads= 1 n= 4096  best=   869.5  median=   863.5 GFLOP/s
+float64  threads= 1 n= 2048  best=   231.7  median=   225.5 GFLOP/s
+float64  threads= 1 n= 4096  best=   232.7  median=   232.2 GFLOP/s
+float32,1,0,93.72,93.72,simd-NEON
+float32  threads= 2 n= 2048  best=   887.6  median=   881.2 GFLOP/s
+float32  threads= 2 n= 4096  best=   876.3  median=   847.1 GFLOP/s
+float64  threads= 2 n= 2048  best=   236.1  median=   224.7 GFLOP/s
+float64  threads= 2 n= 4096  best=   230.1  median=   227.9 GFLOP/s
+float32,2,0,181.28,181.28,simd-NEON
+float32  threads= 4 n= 2048  best=   874.5  median=   869.9 GFLOP/s
+float32  threads= 4 n= 4096  best=   891.6  median=   860.1 GFLOP/s
+float64  threads= 4 n= 2048  best=   230.4  median=   229.8 GFLOP/s
+float64  threads= 4 n= 4096  best=   230.1  median=   227.6 GFLOP/s
+float32,4,0,349.61,349.61,simd-NEON
+float32  threads= 8 n= 2048  best=   889.7  median=   883.0 GFLOP/s
+float32  threads= 8 n= 4096  best=   871.2  median=   863.2 GFLOP/s
+float64  threads= 8 n= 2048  best=   231.6  median=   231.6 GFLOP/s
+float64  threads= 8 n= 4096  best=   232.8  median=   230.8 GFLOP/s
+float32,8,0,444.52,444.52,simd-NEON
+== done. Next: python3 analysis/roofline.py
+==== [01:33:53] E0 roofline
+{
+  "max_threads": 8,
+  "dram_read_GBps": 60.69,
+  "dram_triad_GBps": 57.33,
+  "peak_fp32_GFLOPs": 444.5,
+  "peak_fp64_GFLOPs": 236.1,
+  "peak_fp32_1thread_GFLOPs": 93.7,
+  "peak_fp32_source": "core SIMD FMA (simd-NEON)",
+  "peak_fp32_blas_GFLOPs": 891.6,
+  "cache_read_peak_GBps": 165.5,
+  "ridge_point_FLOP_per_byte": 7.32,
+  "decode_predictions": {
+    "FP32": {
+      "arith_intensity": 0.5,
+      "attainable_GFLOPs": 30.3,
+      "bound": "memory"
+    },
+    "FP16": {
+      "arith_intensity": 1.0,
+      "attainable_GFLOPs": 60.7,
+      "bound": "memory"
+    },
+    "Q8_0": {
+      "arith_intensity": 1.882,
+      "attainable_GFLOPs": 114.2,
+      "bound": "memory"
+    },
+    "Q4_0": {
+      "arith_intensity": 3.556,
+      "attainable_GFLOPs": 215.8,
+      "bound": "memory"
+    }
+  }
+}
+wrote results/figures/roofline.png/.pdf
+wrote results/figures/cache_sweep.png/.pdf
+wrote results/figures/dram_scaling.png/.pdf
+==== [01:34:25] E1 Figure 3
+== FLOP-count check
+W1207 01:34:28.203000 20488 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+Loading weights:   0%|          | 0/199 [00:00<?, ?it/s]Loading weights: 100%|██████████| 199/199 [00:00<00:00, 6860.14it/s]
+Loading weights:   0%|          | 0/148 [00:00<?, ?it/s]bert-base  L=128: PyTorch counter   21.74 GFLOPs | ours   22.35 GFLOPs | diff +2.8%
+Loading weights: 100%|██████████| 148/148 [00:00<00:00, 6818.66it/s]
+gpt2       L=128: PyTorch counter   21.74 GFLOPs | ours   22.05 GFLOPs | diff +1.4%
+== latency runs
+W1207 01:34:33.664000 20496 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/199 [00:00<?, ?it/s]Loading weights: 100%|██████████| 199/199 [00:00<00:00, 7558.19it/s]
+[W1207 01:34:34.228540000 qlinear_dynamic.cpp:251] Warning: Currently, qnnpack incorrectly ignores reduce_range when it is set to true; this may change in a future release. (function operator())
+bert-base  int8  L=  128  median      81.9 ms
+bert-base  int8  L=  256  median     158.8 ms
+bert-base  int8  L=  512  median     324.5 ms
+W1207 01:34:40.853000 20535 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/199 [00:00<?, ?it/s]Loading weights: 100%|██████████| 199/199 [00:00<00:00, 15382.16it/s]
+bert-base  fp32  L=  128  median      49.8 ms
+bert-base  fp32  L=  256  median      84.5 ms
+bert-base  fp32  L=  512  median     155.4 ms
+W1207 01:34:45.322000 20539 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]Loading weights: 100%|██████████| 391/391 [00:00<00:00, 6276.52it/s]
+[W1207 01:34:49.215750000 qlinear_dynamic.cpp:251] Warning: Currently, qnnpack incorrectly ignores reduce_range when it is set to true; this may change in a future release. (function operator())
+bert-large int8  L=  128  median     271.9 ms
+bert-large int8  L=  256  median     536.6 ms
+bert-large int8  L=  512  median    1124.9 ms
+W1207 01:35:04.960000 20612 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]Loading weights: 100%|██████████| 391/391 [00:00<00:00, 7756.91it/s]
+bert-large fp32  L=  128  median     162.3 ms
+bert-large fp32  L=  256  median     273.7 ms
+bert-large fp32  L=  512  median    1048.1 ms
+W1207 01:35:18.231000 20684 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/148 [00:00<?, ?it/s]Loading weights: 100%|██████████| 148/148 [00:00<00:00, 8216.29it/s]
+[W1207 01:35:19.953178000 qlinear_dynamic.cpp:251] Warning: Currently, qnnpack incorrectly ignores reduce_range when it is set to true; this may change in a future release. (function operator())
+gpt2       int8  L=  128  median    1485.6 ms
+gpt2       int8  L=  256  median    3046.8 ms
+gpt2       int8  L=  512  median    6500.6 ms
+gpt2       int8  L= 1024  median   15046.0 ms
+W1207 01:37:59.644000 21330 torch/distributed/elastic/multiprocessing/redirects.py:35] NOTE: Redirects are currently not supported in MacOs.
+torch 2.14.1, threads=4, arm
+Loading weights:   0%|          | 0/148 [00:00<?, ?it/s]Loading weights: 100%|██████████| 148/148 [00:00<00:00, 7650.07it/s]
+gpt2       fp32  L=  128  median    2315.7 ms
+gpt2       fp32  L=  256  median    4718.0 ms
+gpt2       fp32  L=  512  median    9756.8 ms
+gpt2       fp32  L= 1024  median   21102.4 ms
+== figures
+wrote results/figures/e1_fig3_int8.png/.pdf
+
+GPT-2 latency / BERT-Base latency (same L, ~same FLOPs):
+  L=  128:   18.1x
+  L=  256:   19.2x
+  L=  512:   20.0x
+
+wrote results/e1_summary_int8.csv
+wrote results/figures/e1_fig3_fp32.png/.pdf
+
+GPT-2 latency / BERT-Base latency (same L, ~same FLOPs):
+  L=  128:   46.5x
+  L=  256:   55.8x
+  L=  512:   62.8x
+
+wrote results/e1_summary_fp32.csv
+== done: results/figures/e1_fig3_int8.png, e1_fig3_fp32.png
+==== [01:42:23] E2-E4 llama.cpp
+version: 1.1.1-dev (build 1, commit 2ed8d09)
+== E2a: decode thread sweep (qwen2.5-1.5b-Q4_0.gguf), threads 1,2,4,6,8
+   t=  1     33.8 tok/s
+   t=  2     54.7 tok/s
+   t=  4     58.9 tok/s
+   t=  6     52.7 tok/s
+   t=  8     38.1 tok/s
+   best decode threads: 4
+== E2b: decode speed for every model and format (t=4)
+   models/qwen2.5-0.5b-F16.gguf
+   models/qwen2.5-0.5b-Q8_0.gguf
+   models/qwen2.5-0.5b-Q4_0.gguf
+   models/qwen2.5-1.5b-F16.gguf
+   models/qwen2.5-1.5b-Q8_0.gguf
+   models/qwen2.5-1.5b-Q4_0.gguf
+   skip models/qwen2.5-3b-F16.gguf (not downloaded)
+   skip models/qwen2.5-3b-Q8_0.gguf (not downloaded)
+   models/qwen2.5-3b-Q4_0.gguf
+== E3: quantization sweep, decode tg128 + prefill pp512 (t=4)
+   models/qwen2.5-0.5b-F32.gguf
+   models/qwen2.5-0.5b-F16.gguf
+   models/qwen2.5-0.5b-Q8_0.gguf
+   models/qwen2.5-0.5b-Q4_0.gguf
+   models/qwen2.5-0.5b-Q4_K_M.gguf
+   skip models/qwen2.5-1.5b-F32.gguf
+   models/qwen2.5-1.5b-F16.gguf
+   models/qwen2.5-1.5b-Q8_0.gguf
+   models/qwen2.5-1.5b-Q4_0.gguf
+   models/qwen2.5-1.5b-Q4_K_M.gguf
+== E4a: batched decode, 1,2,4,8,16,32,64 parallel sequences (t=8)
+   models/qwen2.5-1.5b-Q4_0.gguf
+   models/qwen2.5-1.5b-F16.gguf
+== E4b: prefill throughput vs micro-batch size 1,2,4,8,16,32,64,128,256,512
+   models/qwen2.5-1.5b-Q4_0.gguf
+   models/qwen2.5-1.5b-F16.gguf
+== done. Next: python3 analysis/llm_plot.py
+==== [03:07:38] E5 P vs E cores
+== E5a: DRAM read bandwidth per core set
+   P-cores, 1 thread        36.1 GB/s
+   P-cores, 2 threads       61.9 GB/s
+   P-cores, 4 threads       60.9 GB/s
+   E-cores, 1 thread         8.2 GB/s
+   E-cores, 2 threads       11.7 GB/s
+   E-cores, 4 threads       26.9 GB/s
+   All 8 cores              58.6 GB/s
+== E5b: llama.cpp decode + prefill per core set (qwen2.5-1.5b-Q4_0.gguf)
+   P-cores, 1 thread      decode       33.6 tok/s
+   P-cores, 1 thread      prefill      91.7 tok/s
+   P-cores, 2 threads     decode       55.4 tok/s
+   P-cores, 2 threads     prefill     176.1 tok/s
+   P-cores, 4 threads     decode       60.1 tok/s
+   P-cores, 4 threads     prefill     298.8 tok/s
+   E-cores, 1 thread      decode        4.7 tok/s
+   E-cores, 1 thread      prefill      12.4 tok/s
+   E-cores, 2 threads     decode        8.4 tok/s
+   E-cores, 2 threads     prefill      22.9 tok/s
+   E-cores, 4 threads     decode        4.4 tok/s
+   E-cores, 4 threads     prefill      29.8 tok/s
+   All 8 cores            decode       41.4 tok/s
+   All 8 cores            prefill     312.4 tok/s
+== done. Next: python3 analysis/llm_plot.py
+==== [03:25:31] E2-E5 figures
+wrote results/figures/e2_bandwidth_model.png/.pdf
+wrote results/figures/e2_threads.png/.pdf
+wrote results/figures/e3_quant.png/.pdf
+wrote results/figures/e4_batch.png/.pdf
+wrote results/figures/e5_cores.png/.pdf
+wrote results/llm_summary.json
+==== [03:26:04] report
+cd .. && python3 analysis/make_numbers.py
+wrote report/numbers.tex (156 numbers)
+pdflatex -interaction=nonstopmode main > /dev/null
+
+kpathsea: Running mktexpk --mfmode / --bdpi 600 --mag 1+0/600 --dpi 600 ecrm1000
+mktexpk: Running mf-nowin -progname=mf \mode:=ljfour; mag:=1+0/600; nonstopmode; input ecrm1000
+This is METAFONT, Version 2.71828182 (TeX Live 2024) (preloaded base=mf)
+
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/ecrm1000.mf
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exbase.mf)
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/ecrm.mf
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exroman.mf
+ Ok
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exaccess.mf
+ Ok)
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/expseudo.mf
+ Ok)
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exruwest.mf
+ Ok [192] [193] [194] [195] [196] [197] [198] [199] [200] [201] [202] [203]
+[204] [205] [206] [207] [208] [209] [210] [211] [212] [213] [214] [215]
+[216] [217] [218] [219] [220] [221] [222] [223])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrlwest.mf
+ Ok [224] [225] [226] [227] [228] [229] [230] [231] [232] [233] [234] [235]
+[236] [237] [238] [239] [240] [241] [242] [243] [244] [245] [246] [247]
+[248] [249] [250] [251] [252] [253] [254] [255])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrueast.mf
+ Ok [128] [129] [130] [131] [132] [133] [134] [135] [136] [137] [138] [139]
+[140] [141] [142] [143] [144] [145] [146] [147] [148] [149] [150] [151]
+[152] [153] [154] [155] [156] [157])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrleast.mf
+ Ok [158] [160] [161] [162] [163] [164] [165] [166] [167] [168] [169] [170]
+[171] [172] [173] [174] [175] [176] [177] [178] [179] [180] [181] [182]
+[183] [184] [185] [186] [187] [188])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exbraces.mf
+ Ok [94] [126] [23] [40] [41] [60] [124] [62] [91] [93] [92] [123] [125]
+[95] [127] [32])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/expunct.mf
+ Ok [14] [15] [19] [20] [13] [18] [33] [39] [42] [43] [44] [46] [47] [58]
+[59] [61] [96] [189] [17] [45] [16] [21] [22])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exaccent.mf
+ Ok [0] [1] [2] [3] [4] [5] [6] [7] [8] [9] [10] [11] [12])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exsign.mf
+ Ok [24] [34] [35] [36] [37] [64] [191] [159])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrlig.mf
+ Ok [25] [26] [28] [27] [29] [30] [31])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exromp.mf
+ Ok [38] [63] [190])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrulett.mf
+ Ok [65] [66] [67] [68] [69] [70] [71] [72] [73] [74] [75] [76] [77] [78]
+[79] [80] [81] [82] [83] [84] [85] [86] [87] [88] [89] [90])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrllett.mf
+ Ok [97] [98] [99] [100] [101] [102] [103] [104] [105] [106] [107] [108]
+[109] [110] [111] [112] [113] [114] [115] [116] [117] [118] [119] [120]
+[121] [122])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrdigit.mf
+ Ok [48] [49] [50] [51] [52] [53] [54] [55] [56] [57])
+(/usr/local/texlive/2024basic/texmf-dist/fonts/source/jknappen/ec/exrligtb.mf
+ Ok) ) ) )
+(some charht values had to be adjusted by as much as 0.06586pt)
+Font metrics written on ecrm1000.tfm.
+Output written on ecrm1000.600gf (256 characters, 51184 bytes).
+Transcript written on ecrm1000.log.
+mktexpk: /Users/<user>/Library/texlive/2024basic/texmf-var/fonts/pk/ljfour/jknappen/ec/ecrm1000.600pk: successfully generated.
+make: [main.pdf] Error 1 (ignored)
+bibtex main > /dev/null
+pdflatex -interaction=nonstopmode main > /dev/null
+make: [main.pdf] Error 1 (ignored)
+pdflatex -interaction=nonstopmode main | grep -E "Warning|Error|Output written" || true
+Package hyperref Warning: Option `letterpaper' is no longer used.
+Package hyperref Warning: Option `pdfpagelabels' is turned off
+! LaTeX Error: Missing \begin{document}.
+Package hyperref Warning: Height of page (\paperheight) is invalid (0.0pt),
+LaTeX Font Warning: Font shape `T1/aett/b/n' undefined
+LaTeX Font Warning: Some font shapes were not available, defaults substituted.
+Output written on main.pdf (9 pages, 306545 bytes).
+#### finished Mon Dec  7 03:26:37 PST 2026
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22544483)	80%; AC attached; not charging present: true
