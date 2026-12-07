@@ -46,7 +46,26 @@ HF_NAMES = {
 }
 
 
+def own_memory(model: nn.Module) -> nn.Module:
+    """transformers keeps pretrained weights as views of the memory-mapped safetensors
+    file. On the M1 (macOS 14, torch 2.14) FP32 GEMMs on those views die with SIGBUS,
+    so copy every tensor into ordinary process memory once, before timing."""
+    for mod in model.modules():
+        for k, t in list(mod._parameters.items()):
+            if t is not None:
+                mod._parameters[k] = nn.Parameter(t.detach().clone(), requires_grad=False)
+        for k, t in list(mod._buffers.items()):
+            if t is not None:
+                mod._buffers[k] = t.clone()
+    return model
+
+
 def load_model(name: str, random_init: bool):
+    m, src = _load_model(name, random_init)
+    return (m if random_init else own_memory(m)), src
+
+
+def _load_model(name: str, random_init: bool):
     from transformers import BertConfig, BertModel, GPT2Config, GPT2LMHeadModel
 
     if name.startswith("bert"):

@@ -22,11 +22,21 @@ for a in "$@"; do
 done
 
 echo "== FLOP-count check"
-python3 bench/e1_fig3.py --check-flops "${RAND[@]}" | tee results/e1_flop_check.txt
+python3 bench/e1_fig3.py --check-flops ${RAND[@]+"${RAND[@]}"} | tee results/e1_flop_check.txt
 
 echo "== latency runs"
 rm -f results/e1_latency.csv
-python3 bench/e1_fig3.py "${QUICK[@]}" "${RAND[@]}"
+# one process per (model, precision): a crash (e.g. out of memory) loses only that
+# combination, and it is retried once
+for m in bert-base bert-large gpt2; do
+  for prec in int8 fp32; do
+    for try in 1 2; do
+      if python3 bench/e1_fig3.py --models "$m" --precisions "$prec" \
+           ${QUICK[@]+"${QUICK[@]}"} ${RAND[@]+"${RAND[@]}"}; then break; fi
+      echo "!! $m $prec failed (try $try)"
+    done
+  done
+done
 
 echo "== figures"
 python3 analysis/e1_plot.py --precision int8

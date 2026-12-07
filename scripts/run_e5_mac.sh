@@ -53,9 +53,10 @@ for c in "${CONFIGS[@]}"; do
   IFS='|' read -r name pol t <<< "$c"
   tmp=$(mktemp)
   # shellcheck disable=SC2086
-  $pol "$LLAMA_BIN/llama-bench" -m "$MODEL" -t "$t" -r "$REPS" -p 0 -n "$NGEN" -o csv > "$tmp" 2>/dev/null
+  with_timeout "$LLAMA_TIMEOUT" $pol "$LLAMA_BIN/llama-bench" -m "$MODEL" -t "$t" -r "$REPS" -p 0 -n "$NGEN" -o csv > "$tmp" 2>/dev/null || true
   # shellcheck disable=SC2086
-  $pol "$LLAMA_BIN/llama-bench" -m "$MODEL" -t "$t" -r "$REPS" -p "$NPP" -n 0 -o csv 2>/dev/null | tail -n +2 >> "$tmp"
+  { with_timeout "$LLAMA_TIMEOUT" $pol "$LLAMA_BIN/llama-bench" -m "$MODEL" -t "$t" -r "$REPS" -p "$NPP" -n 0 -o csv 2>/dev/null || true; } | tail -n +2 >> "$tmp"
+  [[ -s "$tmp" ]] || { echo "   !! no result for $name"; rm -f "$tmp"; continue; }
   python3 - "$tmp" "$out" "$name" "$t" <<'EOF'
 import sys, os, pandas as pd
 tmp, out, name, t = sys.argv[1:]

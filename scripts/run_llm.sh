@@ -27,7 +27,7 @@ for a in "$@"; do
     *) echo "unknown option $a"; exit 1 ;;
   esac
 done
-(( ${#WANT[@]} )) || WANT=(e2 e3 e4)
+[[ -n "${WANT[*]+x}" ]] || WANT=(e2 e3 e4)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
 
 if (( QUICK )); then
@@ -96,9 +96,9 @@ if want e4; then
     m=${MAIN/Q4_0/$f}
     [[ -s "$m" ]] || continue
     echo "   $m"
-    "$LLAMA_BIN/llama-batched-bench" -m "$m" -c 16384 -b 2048 -ub 512 -npp 128 -ntg "$NGEN" \
-        -npl "$NPL" -t "$(ncpu)" --output-format jsonl 2>/dev/null \
-      | grep '^{' | python3 -c "
+    { with_timeout "$LLAMA_TIMEOUT" "$LLAMA_BIN/llama-batched-bench" -m "$m" -c 16384 -b 2048 -ub 512 -npp 128 -ntg "$NGEN" \
+        -npl "$NPL" -t "$(ncpu)" --output-format jsonl 2>/dev/null || true; } \
+      | { grep '^{' || true; } | python3 -c "
 import sys, json
 for line in sys.stdin:
     r = json.loads(line); r['model'] = '$(basename "$m")'; print(json.dumps(r))
@@ -110,7 +110,9 @@ for line in sys.stdin:
     m=${MAIN/Q4_0/$f}
     [[ -s "$m" ]] || continue
     echo "   $m"
-    bench_csv results/e4_ubatch.csv -m "$m" -p "$NPROMPT" -n 0 -b "$NPROMPT" -ub "$UB" -t "$(ncpu)"
+    for ub in ${UB//,/ }; do   # one call per size, so a timeout loses one point only
+      bench_csv results/e4_ubatch.csv -m "$m" -p "$NPROMPT" -n 0 -b "$NPROMPT" -ub "$ub" -t "$(ncpu)"
+    done
   done
 fi
 
